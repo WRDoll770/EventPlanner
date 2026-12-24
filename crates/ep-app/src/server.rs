@@ -195,6 +195,38 @@ impl Http {
         Ok(read(sending).await?.answer)
     }
 
+    /// Fragt, wo es beim Hochladen dieses Inhalts weitergeht.
+    pub async fn begin_upload(
+        &self,
+        server: &str,
+        session: &str,
+        content: FileContent,
+    ) -> Result<ServerAnswer, AppError> {
+        let hash = ContentHash::from_bytes(content.hash).to_string();
+        let body = serde_json::json!({ "hash": hash, "size": content.size });
+        let request = ServerRequest {
+            method: "POST".to_owned(),
+            path: UPLOAD.to_owned(),
+            body: Some(body.to_string()),
+        };
+        Ok(self.send(server, Some(session), request).await?.answer)
+    }
+
+    /// Schickt den Teil ab dem Byte `offset`.
+    pub async fn send_part(
+        &self,
+        server: &str,
+        session: &str,
+        content: FileContent,
+        offset: u64,
+        part: Vec<u8>,
+    ) -> Result<ServerAnswer, AppError> {
+        let (hash, size) = (ContentHash::from_bytes(content.hash), content.size);
+        let checksum = ContentHash::of(&part);
+        let path = format!("{UPLOAD}?hash={hash}&size={size}&offset={offset}&checksum={checksum}");
+        self.send_bytes(server, session, &path, part).await
+    }
+
     /// Beginnt, eine Datei an einer Chat-Nachricht zu laden.
     pub async fn attachment(
         &self,

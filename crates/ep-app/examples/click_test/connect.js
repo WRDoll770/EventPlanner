@@ -38,6 +38,14 @@ await shows("Alles ist auf dem Server");
 location.hash = "#/";
 await shows("Winterklang");
 
+// Die Datei aus der Zeit ohne Server auch.
+await openFiles();
+await viewRedPlan("Rigging.pdf");
+await until("Freigaben", () => document.querySelector("button[aria-label='Zugriff: Rigging.pdf']"));
+check("Datei wartet noch", !document.body.innerText.includes("Aus der Zeit ohne Server"));
+location.hash = "#/";
+await shows("Winterklang");
+
 // Über die App erreicht die Seite nur die Schnittstelle dieses Servers.
 for (const path of ["health", "http://127.0.0.1:9/api/x"]) {
   const request = { method: "GET", path, body: null };

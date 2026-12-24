@@ -202,7 +202,7 @@ Entschieden am 22.12.2026:
 
 ## Dateien ohne Verbindung hinzufügen
 
-- Dateien für ein Projekt und neue Fassungen lassen sich immer hinzufügen, solange die Person ein Konto hat. Sie liegen auf dem Gerät und gehen von selbst hoch, sobald die Verbindung steht. Das übersteht Neuladen und Neustart, auf der Website und in der Desktop-App. Siehe E20.
+- Dateien für ein Projekt und neue Fassungen lassen sich immer hinzufügen, solange die Person ein Konto hat. In der Desktop-App geht es auch [ganz ohne Server](#dateien-ganz-ohne-server). Sie liegen auf dem Gerät und gehen von selbst hoch, sobald die Verbindung steht. Das übersteht Neuladen und Neustart, auf der Website und in der Desktop-App. Siehe E20.
 - In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server ist. Vom Gerät verschwindet sie erst, wenn er auch den Eintrag bestätigt hat. Lehnt er ihn ab, etwa weil inzwischen das Recht fehlt, steht sie mit dem Grund wieder in der Liste, bis die Person sie noch einmal schickt oder verwirft.
 - Fragen bleiben ebenso stehen: Der Name ist schon vergeben, jemand anderes war mit einer neuen Fassung schneller, oder die Datei ist gelöscht.
 - Gibt es das Projekt auf dem Gerät nicht mehr, stehen wartende Dateien auf der Seite „Projekte“.
@@ -221,6 +221,18 @@ Entschieden am 22.12.2026:
 - Beim Abmelden löscht die App alle Kopien, ebenso wenn der Server die Anmeldung nicht mehr annimmt, etwa bei einem gesperrten Konto. Die Auswahl merkt sie sich und lädt nach der nächsten Anmeldung neu.
 - Die Kopien liegen unverschlüsselt im Datenordner der App. Unter macOS und Linux darf nur das eigene Benutzerkonto sie lesen, unter Windows schützt sie der Ordner des Benutzers.
 - Was bleiben darf, entscheidet `keeps_copy` in `ep-core`.
+
+## Dateien ganz ohne Server
+
+- Wer die Desktop-App ohne Server nutzt, kann Dateien in Projekten hinzufügen, ansehen, herunterladen, ordnen, löschen und wiederherstellen, siehe E20. Freigaben gibt es dabei nicht, denn es gibt keine anderen Personen. Auf der Website geht es nicht, weil der Browser seinen Speicher jederzeit leeren darf.
+- Die Inhalte liegen im Datenordner der App in derselben Art Ablage wie beim Hauptserver (`FileStore` in `ep-store`), benannt nach ihrer Prüfsumme. Ein Eintrag entsteht erst, wenn der Inhalt ganz da und geprüft ist. Fehlt der Platz, sagt die App das und legt nichts an.
+- Die Inhalte sind nicht verschlüsselt. Unter macOS und Linux darf nur das eigene Benutzerkonto sie lesen, unter Windows schützt sie der Ordner des Benutzers.
+- Übernimmt die Person ein Projekt in ein Konto, kommen Projekt und Ordner sofort dorthin. Dateien folgen einzeln im Hintergrund, mit allen Fassungen und auch gelöschte. Eine Datei steht im Konto erst, wenn ihre Inhalte beim Server sind. Bis dahin zeigt die App sie getrennt mit ihrem Stand.
+- Welche Dateien noch fehlen, merkt sich die App vor dem Übernehmen in einer Liste. Nach einem Abbruch oder Neustart geht es dort weiter. Doppelt kommt nichts an, weil Einträge ihre Kennungen und Inhalte ihre Prüfsummen behalten.
+- Hochgeladen wird nur mit eigener Verbindung zum Server 1, nicht über das Gerät einer anderen Person.
+- Lehnt der Server eine Datei ab, bleibt sie mit dem Grund auf dem Rechner. Die Person versucht es noch einmal oder übernimmt sie doch nicht.
+- Der Inhalt auf dem Rechner geht erst weg, wenn der Server den Eintrag bestätigt hat und das Projekt hier gelöscht ist. Stellt die Person das Projekt danach ohne Server wieder her, sagt die App bei diesen Dateien, dass sie im Konto liegen.
+- Was gleich mitgeht und was auf dem Rechner bleiben muss, entscheiden `separate_files` und `contents_to_keep` in `ep-core`.
 
 ## Chat
 
@@ -315,7 +327,7 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 - **E5 (21.12.2026):** Gäste ohne Konto dürfen am temporären Server nur lesen und nur in freigegebenen Projekten.
 - **E6 (21.12.2026):** Der Hauptserver braucht eine eigene Domain, damit HTTPS funktioniert.
 - **E7 (21.12.2026):** Material wird als Stückzahl geführt. Einzelne Geräte bekommen nur wo nötig zusätzlich eine Seriennummer.
-- **E20 (24.12.2026):** Dateien im Projekt sollen auch ohne Verbindung nutzbar sein: hinzufügen (#478), in der Desktop-App offline behalten (#479) und in der Desktop-App ganz ohne Server (#480). Behalten darf nur, wer „Dateien herunterladen“ hat. Nach dem Entzug des Zugriffs bleibt eine Kopie lesbar, bis das Gerät wieder Verbindung hat. Gebaut sind bisher das [Hinzufügen](#dateien-ohne-verbindung-hinzufügen) und das [Behalten](#dateien-offline-behalten).
+- **E20 (24.12.2026):** Dateien im Projekt sollen auch ohne Verbindung nutzbar sein: hinzufügen (#478), in der Desktop-App offline behalten (#479) und in der Desktop-App ganz ohne Server (#480). Behalten darf nur, wer „Dateien herunterladen“ hat. Nach dem Entzug des Zugriffs bleibt eine Kopie lesbar, bis das Gerät wieder Verbindung hat. Gebaut sind alle drei Schritte: [Hinzufügen](#dateien-ohne-verbindung-hinzufügen), [Behalten](#dateien-offline-behalten) und [ganz ohne Server](#dateien-ganz-ohne-server).
 - **E21 (24.12.2026):** Wer „Material lesen“ hat, sieht, dass Material für ein Projekt ohne Leserecht eingeplant ist, aber nur Material, Menge und Zeitraum (#484). Dadurch erfährt man, dass es an diesen Tagen ein weiteres Projekt gibt. Gebaut, siehe [Rechte](#rechte).
 
 ## Reihenfolge

@@ -44,12 +44,17 @@ impl TestServer {
     /// Startet mit den Daten aus `folder`. Neue Daten sind noch nicht
     /// eingerichtet. Ohne `address` sucht das System einen freien Anschluss.
     pub async fn start(folder: &Path, address: Option<&str>) -> Self {
-        Self::launch(folder, address, None, None, None).await
+        Self::launch(folder, address, None, None, None, u64::MAX).await
+    }
+
+    /// Startet mit einer Grenze für die Größe einer Datei.
+    pub async fn start_with_limit(folder: &Path, address: &str, max_file: u64) -> Self {
+        Self::launch(folder, Some(address), None, None, None, max_file).await
     }
 
     /// Startet mit der Anmeldung über den Anbieter unter `issuer`.
     pub async fn start_with_provider(folder: &Path, address: Option<&str>, issuer: String) -> Self {
-        Self::launch(folder, address, Some(issuer), None, None).await
+        Self::launch(folder, address, Some(issuer), None, None, u64::MAX).await
     }
 
     /// Wie [`Self::start_with_provider`], aber Browser erreichen den Server unter
@@ -60,7 +65,15 @@ impl TestServer {
         issuer: String,
         public: String,
     ) -> Self {
-        Self::launch(folder, Some(address), Some(issuer), None, Some(public)).await
+        Self::launch(
+            folder,
+            Some(address),
+            Some(issuer),
+            None,
+            Some(public),
+            u64::MAX,
+        )
+        .await
     }
 
     /// Startet mit den Paketen der App aus `app_dir`.
@@ -70,7 +83,15 @@ impl TestServer {
         issuer: Option<String>,
         app_dir: &Path,
     ) -> Self {
-        Self::launch(folder, address, issuer, Some(app_dir.to_owned()), None).await
+        Self::launch(
+            folder,
+            address,
+            issuer,
+            Some(app_dir.to_owned()),
+            None,
+            u64::MAX,
+        )
+        .await
     }
 
     async fn launch(
@@ -79,6 +100,7 @@ impl TestServer {
         issuer: Option<String>,
         app_dir: Option<PathBuf>,
         public: Option<String>,
+        max_file: u64,
     ) -> Self {
         let runtime = Runtime::new().unwrap();
         let address = address.map_or("127.0.0.1:0", |address| {
@@ -91,6 +113,7 @@ impl TestServer {
             issuer,
             app_dir,
             public,
+            max_file,
             Arc::clone(&file_bytes),
         ));
         let (address, code) = running.await.unwrap();
@@ -125,13 +148,14 @@ async fn run(
     issuer: Option<String>,
     app_dir: Option<PathBuf>,
     public: Option<String>,
+    max_file: u64,
     file_bytes: Arc<AtomicU64>,
 ) -> (String, String) {
     let listener = TcpListener::bind(address).await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let store = Store::open(folder.join("server.db")).await.unwrap();
     let limits = FileLimits {
-        max_file: u64::MAX,
+        max_file,
         max_total: u64::MAX,
     };
     let files = FileStore::open(folder.join("files"), limits).unwrap();

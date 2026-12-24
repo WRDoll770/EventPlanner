@@ -125,7 +125,7 @@ impl Failure {
         match self {
             Self::OutOfRange => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::App(AppError::NotSignedIn) => StatusCode::UNAUTHORIZED,
-            Self::App(AppError::NoAttachment) => StatusCode::NOT_FOUND,
+            Self::App(AppError::NoAttachment | AppError::HandedOver) => StatusCode::NOT_FOUND,
             Self::App(_) => StatusCode::BAD_GATEWAY,
         }
     }
@@ -139,11 +139,8 @@ async fn load(
     length: u64,
 ) -> Result<Piece, Failure> {
     let length = length.clamp(1, PIECE);
-    if let MediaFile::Project {
-        file,
-        version: None,
-    } = file
-        && let Some(copy) = backend.offline_copy(file).await
+    if let MediaFile::Project { file, version } = file
+        && let Some(copy) = backend.copy_here(file, version).await?
     {
         return read_copy(copy, start, length).await;
     }

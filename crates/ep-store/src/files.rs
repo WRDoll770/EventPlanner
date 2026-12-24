@@ -409,6 +409,11 @@ impl StoredFile {
         self.size
     }
 
+    /// Wo der Inhalt liegt. Nur zum Lesen, und nur solange dieser Wert lebt.
+    pub fn path(&self) -> PathBuf {
+        self.shared.content_path(self.hash)
+    }
+
     /// Öffnet den Inhalt zum Lesen.
     pub fn open(&self) -> Result<File, FileStoreError> {
         Ok(File::open(self.shared.content_path(self.hash))?)
