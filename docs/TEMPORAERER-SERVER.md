@@ -110,7 +110,7 @@ Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. F
 
 | Wo | Was |
 | --- | --- |
-| Auf dem PC | „Dieser PC ist der temporäre Server“. Möchte ein Gerät herein, steht das oben auf jeder Seite und im Menü. Unter „Temporärer Server“ fallen die Entscheidungen. |
+| Auf dem PC | „Dieser PC ist der temporäre Server“. Möchte ein Gerät herein, steht das unten auf jeder Seite und im Menü. Unter „Temporärer Server“ fallen die Entscheidungen. |
 | Auf den anderen Geräten | ob die App den PC sucht, auf Einlass wartet, über ihn verbunden ist oder abgelehnt wurde. Nach einer Ablehnung gibt es „Noch einmal anfragen“. |
 
 Solange ein Gerät über den PC arbeitet, erklärt ein Hinweis, dass erst der Hauptserver alles endgültig bestätigt. Ist der Hauptserver erreichbar, zeigt die App nur ihn.
