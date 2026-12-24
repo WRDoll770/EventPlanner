@@ -28,6 +28,9 @@ use tokio::{
 };
 
 const PASSWORD: &str = "nur für Tests erfunden";
+/// Lang genug, dass er nicht zufällig in verschlüsselten Bytes steht. Bei drei Zeichen
+/// kam das vor.
+const SENDER: &str = "Kim-Beispielname";
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const MIB: usize = 1024 * 1024;
 /// Großzügig, weil Rechner in der Prüfung langsam sein können.
@@ -115,9 +118,9 @@ impl SendingApp {
             .unwrap();
         backend.connect(Some(&server.address)).await.unwrap();
         let app = Self { backend, folder };
-        let body = json!({ "code": server.code, "name": "Kim", "password": PASSWORD });
+        let body = json!({ "code": server.code, "name": SENDER, "password": PASSWORD });
         app.send("POST", "api/setup", body).await;
-        let body = json!({ "name": "Kim", "password": PASSWORD });
+        let body = json!({ "name": SENDER, "password": PASSWORD });
         app.send("POST", "api/session", body).await;
         app
     }
@@ -410,7 +413,7 @@ async fn nobody_on_the_network_can_read_along_between_two_apps() {
     let hidden = [
         &secret[..],
         b"Geheimplan",
-        b"Kim",
+        SENDER.as_bytes(),
         link_secret.as_bytes(),
         checksum.as_bytes(),
         b"HTTP/1.1",
