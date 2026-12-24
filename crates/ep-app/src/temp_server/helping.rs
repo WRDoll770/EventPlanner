@@ -41,6 +41,8 @@ pub(super) struct Helping {
     pub(super) browser_addresses: Vec<String>,
     /// Projekte, deren Chat gerade über den temporären Server geht.
     pub(super) chats: BTreeSet<Id>,
+    /// Gehen gerade auch Material und Wiki über den temporären Server?
+    pub(super) has_material_and_wiki: bool,
 }
 
 /// Wie nah dieses Gerät dem temporären Server ist.
