@@ -123,13 +123,13 @@ Jede Desktop-App erzeugt neben ihrem Geräteschlüssel (Ed25519, nur zum Untersc
 
 **Anmelden:** Die App schickt den öffentlichen Teil mit `POST /api/message-keys` an den Hauptserver, unterschrieben mit ihrem Geräteschlüssel. Die Unterschrift nennt Hauptserver, Konto und den neuen Schlüssel. So kann niemand für ein fremdes Gerät einen Schlüssel eintragen. Der Server merkt sich dazu die Sitzung, aus der die Anfrage kam.
 
-**Verteilen:** Als Antwort bekommt die App die Schlüsselliste. Darin steht je Gerät das Konto, der Geräteschlüssel und der Schlüssel zum Verschlüsseln, dazu, wann die Liste ausgestellt wurde und dass sie 14 Tage gilt. Der Hauptserver unterschreibt sie wie einen [Ausweis](#ausweis), aber mit eigenem Zweck. Die App fragt zusammen mit dem Ausweis nach, also beim Verbinden und danach alle 30 Sekunden. Sie nennt dabei die Prüfsumme ihrer Liste und bekommt nur dann eine neue, wenn sich etwas geändert hat oder ihre mindestens eine Stunde alt ist.
+**Verteilen:** Als Antwort bekommt die App die Schlüsselliste. Darin steht je Gerät das Konto und der Geräteschlüssel, bei Konten mit „Direktnachrichten lesen“ auch der Schlüssel zum Verschlüsseln, dazu, wann die Liste ausgestellt wurde und dass sie 14 Tage gilt. Der Hauptserver unterschreibt sie wie einen [Ausweis](#ausweis), aber mit eigenem Zweck. Die App fragt zusammen mit dem Ausweis nach, also beim Verbinden und danach alle 30 Sekunden. Sie nennt dabei die Prüfsumme ihrer Liste und bekommt nur dann eine neue, wenn sich etwas geändert hat oder ihre mindestens eine Stunde alt ist.
 
 | Frage | Regel |
 | --- | --- |
-| Wer steht darin? | Geräte, deren Sitzung noch gilt und deren Konto „Direktnachrichten lesen“ hat |
+| Wer steht darin? | Geräte, deren Sitzung noch gilt und deren Konto „Direktnachrichten lesen“ oder „Direktnachrichten schreiben“ hat. Wer nur schreiben darf, steht ohne Schlüssel zum Verschlüsseln darin. So lassen sich seine Nachrichten prüfen, aber niemand schickt ihm welche. |
 | Wer bekommt sie? | Desktop-Apps von Konten mit „Direktnachrichten lesen“ oder „Direktnachrichten schreiben“ |
-| Was verrät sie? | Wie viele Geräte mit Desktop-App jemand hat. Namen der Geräte stehen nicht darin. |
+| Was verrät sie? | Wie viele Geräte mit Desktop-App jemand hat. Fehlt bei allen Geräten der Schlüssel zum Verschlüsseln, erkennt man, dass die Person keine Direktnachrichten lesen darf. Die Oberfläche zeigt beides nicht. Namen der Geräte stehen nicht darin. |
 
 **Der PC kann keinen Schlüssel unterschieben.** Die Liste kommt nur vom Hauptserver, nie vom temporären Server. Kommt sie über einen [Umweg](#wenn-der-pc-selbst-internet-hat), geht die Verschlüsselung vom Gerät bis zum Hauptserver durch, und jede App prüft zusätzlich dessen Unterschrift. Nennt der PC im lokalen Netz einen Schlüssel, übergeht ihn die App.
 
@@ -138,7 +138,7 @@ Jede Desktop-App erzeugt neben ihrem Geräteschlüssel (Ed25519, nur zum Untersc
 ### Senden
 
 1. Die Nachricht steht wie immer sofort im eigenen Postausgang, unterschrieben mit dem Geräteschlüssel. Daran ändert sich nichts, auch der spätere Weg zum Hauptserver bleibt gleich.
-2. Die App sucht in ihrer Liste alle Geräte des Empfängers und alle anderen Geräte des Verfassers.
+2. Die App sucht in ihrer Liste alle Geräte des Empfängers und alle anderen Geräte des Verfassers, die einen Schlüssel zum Verschlüsseln haben.
 3. Sie verschließt den ganzen unterschriebenen Eintrag für jedes dieser Geräte einzeln und schickt die Umschläge dem PC. Löschungen gehen genauso.
 4. Der PC speichert die Umschläge und antwortet mit `saved`. Endgültig ist das wie im übrigen Abgleich nicht.
 
@@ -188,7 +188,7 @@ Auf dem Hauptserver ändert sich nichts: Wer ihn betreibt, kommt weiterhin an di
 | Fall | Was gilt |
 | --- | --- |
 | Konto gesperrt oder gelöscht, abgemeldet, oder das Passwort wurde auf einem anderen Gerät geändert | Der Hauptserver löscht mit der Sitzung auch den Schlüssel. In der nächsten Liste fehlt das Gerät, und niemand verschließt mehr etwas dafür. |
-| Recht zum Lesen entzogen | Das Gerät fehlt in der nächsten Liste, und in seinem nächsten Ausweis fehlt das Recht. |
+| Recht zum Lesen entzogen | In der nächsten Liste fehlt der Schlüssel zum Verschlüsseln, und im nächsten Ausweis des Geräts fehlt das Recht. Darf das Konto auch nicht mehr schreiben, fehlt das Gerät ganz. |
 | Die anderen haben seitdem keine Verbindung zum Hauptserver | Sie wissen davon nichts und benutzen ihre Liste, bis sie abläuft, also höchstens 14 Tage. Das ist dieselbe Grenze wie beim Ausweis. Der lokale Admin kann das Gerät am PC sperren, dann bekommt es keine Umschläge. |
 | Gerät verloren oder gestohlen | Wer es öffnen kann, liest die Nachrichten, die darauf gespeichert sind. Mit dem geheimen Schlüssel ließen sich zusätzlich Umschläge öffnen, die jemand am PC aufgehoben hat. Fremde Nachrichten sind nie dabei. |
 | App neu eingerichtet | Sie bekommt neue Schlüssel. Umschläge für die alten kann sie nicht öffnen und verwirft sie. Alles kommt über den Hauptserver. |
@@ -223,6 +223,7 @@ Verschlossen wird mit **HPKE** nach [RFC 9180](https://www.rfc-editor.org/rfc/rf
 
 - Drei Geräte ohne Hauptserver: Die Nachricht kommt beim Empfänger und auf dem zweiten Gerät des Verfassers an. Danach hat der Hauptserver sie genau einmal. Dasselbe mit einer Löschung.
 - Ein auffälliger Text steht nirgends in Datenbank und Protokoll des PCs und eines dritten Geräts.
+- Eine Nachricht von jemandem mit „Direktnachrichten schreiben“, aber ohne „Direktnachrichten lesen“ kommt an. Das eigene zweite Gerät bekommt sie nicht.
 - Veränderte, vertauschte, falsch adressierte und wiederholte Umschläge bewirken nichts. Ein vom PC genannter Schlüssel und eine Liste mit fremder Unterschrift oder nach Ablauf zählen nicht.
 - Fehlt ein Schlüssel oder ein Recht, wartet die Nachricht, und die App sagt es.
 - Nach Abmelden und Sperren fehlt das Gerät in der nächsten Liste.
