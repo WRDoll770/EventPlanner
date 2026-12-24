@@ -164,6 +164,11 @@ const DAMAGE: &[(&str, &str, &str)] = &[
         "Spalte secret",
     ),
     (
+        "lan_files_secret",
+        "UPDATE lan_files_secret SET secret = x'01'",
+        "Spalte secret",
+    ),
+    (
         "data_state",
         "UPDATE data_state SET id = x'01'",
         "Spalte id",
@@ -394,6 +399,7 @@ async fn healthy(path: &Path) {
     };
     assert!(store.add_server_lists(None, &[list]).await.unwrap());
     store.own_secret([3; 32]).await.unwrap();
+    store.lan_secret([4; 32]).await.unwrap();
     let content = FileContent {
         hash: [1; 32],
         size: 1,

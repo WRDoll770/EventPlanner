@@ -20,6 +20,9 @@ mod hex;
 pub mod join;
 mod key;
 pub mod lan;
+#[cfg(feature = "client")]
+pub mod lan_cipher;
+mod lan_files;
 mod message;
 mod message_keys;
 #[cfg(feature = "peer")]
@@ -32,6 +35,10 @@ pub mod temp_share;
 
 pub use device_pass::{DeviceCard, PassError, PassRequest, SignedPass};
 pub use key::{BadSignature, PublicKey, SecretKey};
+pub use lan_files::{
+    ContentKey, DeviceProof, FileListRequest, KnownFileList, LanAccessError, NewFileList,
+    ProjectFileList, Revision, SignedLanAccess, Stock, StockRequest, StockedContent,
+};
 pub use message::{
     ClientMessage, DataState, Fault, Hello, LastKnown, Proof, SUPPORTED_VERSIONS, ServerMessage,
     Unreadable, Welcome, choose_version, hidden_bookings_from_json, hidden_bookings_to_json,

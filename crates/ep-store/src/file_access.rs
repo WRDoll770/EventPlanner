@@ -119,6 +119,17 @@ impl FileAccess {
         self.accesses.get(&person.account().id()).unwrap_or(&NONE)
     }
 
+    /// Alle bestätigten Dateien und Ordner eines Projekts mit ihren Freigaben. `None`,
+    /// solange es darin noch nie welche gab.
+    pub fn project_files(&self, project: Id) -> Option<&ProjectFiles> {
+        self.files.projects.get(&project)
+    }
+
+    /// Die Person mit den Rechten, die sie in diesem Projekt hat.
+    pub fn person_within(&self, person: Person, project: Id) -> Person {
+        self.accesses_of(person).person(person, Some(project))
+    }
+
     /// Was Projekte brauchen, die die Person nicht lesen darf, sortiert nach Inhalt.
     /// Ohne „Material lesen“ erfährt sie davon nichts.
     ///

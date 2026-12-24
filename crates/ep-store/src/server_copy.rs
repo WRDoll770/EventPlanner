@@ -51,6 +51,8 @@ const COPIED: &[&str] = &[
     "push_subscriptions",
     // Ohne sie wäre seine erste Schlüsselliste fast leer.
     "message_keys",
+    // Ohne ihn hätten alle Dateien auf Server 2 andere Kennungen und Schlüssel.
+    "lan_files_secret",
 ];
 
 /// Was Server 2 nicht als Tabelle übernimmt, mit dem Grund.

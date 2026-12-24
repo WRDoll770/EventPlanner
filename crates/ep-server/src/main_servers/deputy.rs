@@ -400,6 +400,8 @@ impl Worker {
             // Zum Einrichten gibt es hier keine Adresse, der Code gilt nirgends.
             auth: Arc::new(Auth::new(SetupCode::generate(), oidc)),
             sync: Arc::new(SyncState::new()),
+            // Hier zählen die Bestätigungen anders.
+            lan_files: Arc::default(),
             temp_shares: Arc::default(),
             push: Arc::new(self.state.push.fresh()),
             gate: Arc::new(Gate::open()),

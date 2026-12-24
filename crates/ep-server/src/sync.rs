@@ -91,7 +91,7 @@ impl SyncState {
         self.news.send_replace(());
     }
 
-    async fn file_access(&self, store: &Store) -> Result<FileAccess, StoreError> {
+    pub async fn file_access(&self, store: &Store) -> Result<FileAccess, StoreError> {
         // Bleibt gesperrt, bis alles gelesen ist. Sonst könnte ein älterer Stand
         // eine Änderung an den Freigaben überdauern.
         let mut known = self.file_access.lock().await;

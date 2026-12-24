@@ -27,6 +27,8 @@ pub enum Purpose {
     DeviceCard,
     MessageKeyRequest,
     MessageKeyList,
+    LanFilesProof,
+    LanAccess,
     /// Was außen auf einem Umschlag steht, siehe `client/envelope.rs`.
     #[cfg(feature = "client")]
     Envelope,
@@ -50,6 +52,8 @@ impl Purpose {
             Self::DeviceCard => "EventPlanner device card v1",
             Self::MessageKeyRequest => "EventPlanner message key request v1",
             Self::MessageKeyList => "EventPlanner message key list v1",
+            Self::LanFilesProof => "EventPlanner lan files proof v1",
+            Self::LanAccess => "EventPlanner lan access v1",
             #[cfg(feature = "client")]
             Self::Envelope => "EventPlanner envelope v1",
             #[cfg(feature = "peer")]
