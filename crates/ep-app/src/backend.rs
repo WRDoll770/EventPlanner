@@ -502,8 +502,12 @@ impl Backend {
     }
 
     /// Lässt am temporären Server einen Browser herein oder schickt ihn weg.
-    pub async fn decide_browser(&self, browser: Id, let_in: bool) -> Result<(), AppError> {
-        self.at_temp_server(|temp_server| temp_server.decide_browser(browser, let_in))
+    pub async fn decide_browser(
+        &self,
+        browser: Id,
+        decision: DeviceDecision,
+    ) -> Result<(), AppError> {
+        self.at_temp_server(|temp_server| temp_server.decide_browser(browser, decision))
             .await
     }
 
@@ -885,6 +889,7 @@ impl Shared {
             shares: sharing.shares.at_temp_server(),
             guest_shares: sharing.direct.guests(),
             file: self.folder.join(format!("lokale-geraete-{author}.json")),
+            browsers_file: self.folder.join(format!("lokale-browser-{author}.json")),
             browser_way_file: self.folder.join(format!("browser-weg-{author}.json")),
             on_change: Box::new(move |has_new_data| {
                 if let Some(shared) = shared.upgrade() {

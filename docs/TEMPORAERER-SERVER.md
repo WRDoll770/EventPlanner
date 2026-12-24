@@ -54,10 +54,11 @@ Der PC meldet sich mit seiner Kennung im Netz, siehe [Bericht zur Suche](versuch
 
 | Der lokale Admin | Wirkung |
 | --- | --- |
-| nimmt an | Das Gerät kommt herein, nach einem Abbruch auch ohne neue Anfrage. |
+| nimmt an und merkt es sich | Das Gerät kommt herein, auch nach einem Abbruch und bei jedem weiteren Ausfall ohne neue Anfrage. So ist es voreingestellt. |
+| nimmt nur für dieses Mal an | Das Gerät kommt herein, nach einem Abbruch auch ohne neue Anfrage. Springt der PC das nächste Mal ein oder startet die App dort neu, fragt es wieder an. |
 | lehnt ab | Eine laufende Verbindung endet sofort. Die Person darf noch einmal anfragen. |
 | sperrt | Eine laufende Verbindung endet sofort. Anfragen geht erst wieder nach dem Entsperren. |
-| wirft alle raus | Alle laufenden Verbindungen und alle Tempshares enden sofort. Jedes Gerät muss neu anfragen. |
+| wirft alle raus | Alle laufenden Verbindungen und alle Tempshares enden sofort. Jedes Gerät muss neu anfragen, auch gemerkte. |
 
 Läuft der Ausweis während der Verbindung ab, endet sie ebenfalls. Ein Gerät fragt nur neu an, wenn die Person das möchte (`ask`). Sonst käme nach jedem Ablehnen gleich die nächste Anfrage.
 
@@ -118,7 +119,7 @@ Jede angemeldete Desktop-App achtet darauf, ob sie einen Hauptserver erreicht. F
 - **Eine Anfrage** schickt die App je Ausfall von selbst, also erst nach dem nächsten Kontakt zum Hauptserver wieder. Wer abgelehnt oder rausgeworfen wurde, fragt nur auf Wunsch der Person noch einmal. Die App sieht trotzdem alle 30 Sekunden nach, ob der PC inzwischen Internet hat.
 - **Reißt die Verbindung ab**, versucht die App zuerst die letzte Adresse und sucht dann neu. Die Pausen wachsen von 2 auf 30 Sekunden. Eine Annahme gilt dabei weiter.
 - **Ein fremder PC** mit derselben Kennung hält nichts auf. Ohne den richtigen Schlüssel bekommt er den Ausweis nicht zu sehen, und die App probiert die nächste Adresse.
-- **Entscheidungen des lokalen Admins** stehen auf dem PC in `lokale-geraete-….json`. Sie gelten auch nach einem Neustart und beim nächsten Ausfall.
+- **Entscheidungen des lokalen Admins** stehen auf dem PC in `lokale-geraete-….json`. Sie gelten auch nach einem Neustart und beim nächsten Ausfall, außer Annahmen nur für dieses Mal.
 - **Zurück geht es**, wenn der PC den Hauptserver 60 Sekunden am Stück erreicht. Er beendet dann alle Verbindungen, nur [laufende Downloads](#dateien-kurz-teilen) reicht er noch zu Ende durch. Wer selbst noch kein Internet hat, verbindet sich gleich wieder und kommt über ihn zum Hauptserver. Der Abgleich mit dem Hauptserver läuft auf jedem Gerät die ganze Zeit daneben und holt alles nach, sobald er ihn erreicht.
 
 ### Was die App zeigt
@@ -153,7 +154,7 @@ Er ist dabei kein temporärer Server. Geräte bekommen von ihm keine Projekte, n
 - **Alles geht darüber**, was die Desktop-App vom Hauptserver braucht: Abgleich, Dateien, Einstellungen, Updates und kurz geteilte Dateien. Nur sich neu anmelden kann ein Gerät so nicht, denn seinen Ausweis bekommt es erst mit der Anmeldung.
 - **Direkt geht vor.** Alle 15 Sekunden versucht es das Gerät wieder selbst. Klappt das 60 Sekunden am Stück, verlässt es den PC.
 - **Die Person am PC** sieht, wie viele Geräte an ihm hängen, und kann es beenden. Das gilt, bis sie es unter „Temporärer Server“ wieder erlaubt oder die App neu startet. Gefragt wird sie vorher nicht, denn einen PC legt nur ein Admin fest.
-- **Verliert der PC sein Internet**, springt er nach 30 Sekunden wie sonst ein. Dann braucht jedes Gerät eine Annahme. In der Zwischenzeit arbeiten alle allein weiter.
+- **Verliert der PC sein Internet**, springt er nach 30 Sekunden wie sonst ein. Dann braucht jedes Gerät eine Annahme, außer es ist schon gemerkt. In der Zwischenzeit arbeiten alle allein weiter.
 - **Wer selbst Internet hat**, bekommt vom PC die Antwort, dass er nicht gebraucht wird. Die Frage zum Weiterleiten erscheint dann nicht.
 
 Der PC steht in `ep-app`, `temp_server/gateway.rs`, der Beitritt ohne Annahme in `ep-discovery`, `Host::as_gateway`. Den Abgleich legt `ep-sync` auf den Umweg, alles andere `ep-app` in `detour.rs`.
@@ -259,10 +260,16 @@ Wer keine Desktop-App hat, öffnet auf einem Handy oder Rechner im selben Netz d
 | Der lokale Admin | Wirkung |
 | --- | --- |
 | lässt herein | Der Browser sieht die Projekte und bekommt Neues sofort. |
+| lässt den Haken „Beim nächsten Mal ohne Anfrage hereinlassen“ stehen | Der PC merkt sich den Browser auch für die nächsten Ausfälle. |
 | lehnt ab oder wirft raus | Der Zugang endet sofort. Die Person darf noch einmal anfragen. |
 | wirft alle raus | Auch alle Browser verlieren den Zugang und müssen neu anfragen. |
 
-Sperren lässt sich ein Browser nicht, denn ein neues Fenster wäre schon ein neuer Browser. Anfragen kosten dafür wenig: Je Adresse sind höchstens fünf offen, und wer die Seite schließt, verschwindet nach einer Minute aus der Liste. Ist ein Hauptserver zurück, endet der Zugang für alle, und die Seite zeigt den Weg dorthin. Beim nächsten Ausfall fragen Browser neu an.
+Sperren lässt sich ein Browser nicht, denn ein neues Fenster wäre schon ein neuer Browser. Anfragen kosten dafür wenig: Je Adresse sind höchstens fünf offen, und wer die Seite schließt, verschwindet nach einer Minute aus der Liste. Ist ein Hauptserver zurück, endet der Zugang für alle, und die Seite zeigt den Weg dorthin. Beim nächsten Ausfall fragen Browser neu an, außer der PC hat sie sich gemerkt:
+
+- **Erkannt** wird ein gemerkter Browser an seinem Cookie. Es gehört zur Adresse des PCs. Bekommt der PC im Netz eine andere, fragt der Browser neu an.
+- **14 Tage nach dem letzten Besuch** verfällt es. Wer die Daten des Browsers löscht oder ein privates Fenster nutzt, fragt ebenfalls neu an.
+- **Ohne HTTPS kann jemand im Netz das Cookie mitlesen** und damit selbst mitlesen, bis es verfällt. In fremden Netzen ist es sicherer, den Haken wegzunehmen. „Alle rauswerfen“ macht jedes Cookie ungültig.
+- **Auf dem PC** stehen gemerkte Browser in `lokale-browser-….json`. Die Liste zeigt sie auch zwischen zwei Ausfällen, dort lassen sie sich rauswerfen.
 
 | Anfrage | Wirkung |
 | --- | --- |
@@ -294,7 +301,7 @@ Für die letzten Downloads nach der Rückkehr eines Hauptservers gilt:
 - **Sie enden spätestens, wenn der Tempshare abläuft.** Wer verlängert, verlängert auch sie. „Alle rauswerfen“, Ablehnen und Sperren beenden sie sofort.
 - **Der Zugang auf Port 8481 bleibt so lange offen**, aber der Code führt dort zu nichts Neuem. Nach dem letzten Download wartet der PC noch 5 Sekunden, falls eine App eine Prüfsumme braucht, und schließt ihn dann. Teilt die Person am PC selbst etwas [direkt](ARCHITEKTUR.md#tempshare), bleibt er dafür offen.
 - **Reißt die Verbindung des Geräts zum PC ab**, brechen sie ab, denn eine neue nimmt er nicht mehr an. Bricht der Empfänger ab, lädt er über den Hauptserver neu. Auf eine laufende Vorschau im Browser wartet der PC nicht.
-- **Fällt der Hauptserver wieder aus**, springt der PC wie sonst ein. Die Downloads laufen weiter, und auch der alte Code geht wieder.
+- **Fällt der Hauptserver wieder aus**, springt der PC wie sonst ein. Die Downloads von gemerkten Geräten laufen weiter, und auch der alte Code geht wieder.
 - **Eine ältere App** auf dem Gerät kann nach der Rückkehr zu früh auflegen. Dann bricht der Download ab wie bisher.
 
 Abgleich und Mitlesen im Browser enden dagegen sofort.

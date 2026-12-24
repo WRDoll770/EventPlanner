@@ -110,7 +110,8 @@ impl From<TempServerOverview> for ep_json::TempServer {
                     name: known.name.as_str().to_owned(),
                     state: match known.state {
                         JoinState::Requested => LocalDeviceState::Requested,
-                        JoinState::Accepted => LocalDeviceState::Accepted,
+                        JoinState::Accepted if known.is_remembered => LocalDeviceState::Accepted,
+                        JoinState::Accepted => LocalDeviceState::AcceptedOnce,
                         JoinState::Rejected => LocalDeviceState::Rejected,
                         JoinState::Blocked => LocalDeviceState::Blocked,
                     },
@@ -147,6 +148,8 @@ pub struct Setup {
     pub guest_shares: GuestShares,
     /// Hier merkt sich der PC die Entscheidungen des lokalen Admins.
     pub file: PathBuf,
+    /// Hier merkt er sich, welche Browser wiederkommen dürfen.
+    pub browsers_file: PathBuf,
     /// Hier steht, ob Browser den Hauptserver über diesen PC erreichen dürfen.
     pub browser_way_file: PathBuf,
     /// Meldet jede Änderung, mit `true` auch neue Daten im Speicher.
@@ -171,7 +174,7 @@ pub struct TempServer {
 impl TempServer {
     pub fn start(setup: Setup) -> Self {
         let desk = Arc::new(Desk::load(setup.file));
-        let room = Arc::new(Room::default());
+        let room = Arc::new(Room::load(setup.browsers_file, local_time()));
         let ask = Arc::new(Notify::new());
         let (sender, status) = watch::channel(TempServerState::default());
         let helping = Arc::new(watch::Sender::new(Helping {
@@ -246,6 +249,7 @@ impl TempServer {
         let list = &self.desk.list;
         match decision {
             DeviceDecision::Accept => list.accept(device)?,
+            DeviceDecision::AcceptOnce => list.accept_once(device)?,
             DeviceDecision::Reject => list.reject(device)?,
             DeviceDecision::Block => list.block(device),
             DeviceDecision::Unblock => list.unblock(device)?,
@@ -254,8 +258,9 @@ impl TempServer {
     }
 
     /// Lässt einen Browser herein, lehnt ihn ab oder wirft ihn raus.
-    pub fn decide_browser(&self, browser: Id, let_in: bool) -> Result<(), AppError> {
-        Ok(self.room.decide(browser, let_in)?)
+    pub fn decide_browser(&self, browser: Id, decision: DeviceDecision) -> Result<(), AppError> {
+        self.room.decide(browser, decision)?;
+        self.room.save()
     }
 
     /// Trennt alle und beendet alle Tempshares. Die der Geräte enden mit ihrer
@@ -264,7 +269,9 @@ impl TempServer {
         self.shares.end_all();
         self.room.kick_all();
         self.desk.list.kick_all();
-        self.desk.save()
+        // Scheitert das eine, soll das andere trotzdem gespeichert sein.
+        let browsers = self.room.save();
+        self.desk.save().and(browsers)
     }
 
     /// Dürfen andere Geräte über dieses zum Hauptserver?
@@ -517,6 +524,8 @@ impl Runner {
         let mut known = self.room.overview();
         loop {
             news(&mut changes).await;
+            // Wie in `keep_decisions`: Klappt es nicht, fragt ein Browser später neu.
+            let _ = self.room.save();
             let new = self.room.overview();
             if new != known {
                 known = new;
@@ -710,6 +719,7 @@ impl Runner {
             Ok(open) => open,
             Err(reason) => return reason,
         };
+        self.desk.list.forget_once();
         let own = self.key.public().id();
 
         let bridge = PcBridge::new();
