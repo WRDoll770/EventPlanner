@@ -2,21 +2,49 @@
 
 Eine App, mit der Teams Veranstaltungen technisch planen: Projekte, Dateien, Strom, DMX, Material und Packlisten an einem Ort. Sie läuft als Website und als App für Mac, Windows und Linux. Sie funktioniert auch ohne Internet und gleicht sich später wieder ab.
 
-**Stand:** Das Projekt beginnt gerade. Es gibt noch keine benutzbare Version.
+## Stand
 
-Der Server startet schon als Docker-Container, kann aber noch nicht viel: [docs/server.md](docs/server.md). Wie du Backups einrichtest und wiederherstellst, steht in [docs/backup.md](docs/backup.md).
+Der Event Planner ist benutzbar, aber noch in Entwicklung. Der größte Teil der Anforderungen ist gebaut: Server, Website und Desktop-App laufen und gleichen sich ab. Eine offizielle Veröffentlichung gibt es noch nicht.
+
+- **Mit echten Geräten noch nicht fertig geprüft:** Automatische Tests laufen bei jeder Änderung. Vieles muss aber noch auf echten Rechnern und Handys ausprobiert werden, zum Beispiel der [temporäre Server](https://github.com/WRDoll770/EventPlanner/issues/372), [Tempshare](https://github.com/WRDoll770/EventPlanner/issues/196) und [Benachrichtigungen](https://github.com/WRDoll770/EventPlanner/issues/374). [Alle offenen Tests mit echten Geräten](https://github.com/WRDoll770/EventPlanner/issues?q=is%3Aissue+is%3Aopen+in%3Atitle+echten)
+- **Fehlt noch:** [einzelne GDTF-Dateien in den Planern laden](https://github.com/WRDoll770/EventPlanner/issues/465) und der [Projekt-Chat über den temporären Server](https://github.com/WRDoll770/EventPlanner/issues/466)
+- **Ohne Hauptserver eingeschränkt:** Dateien im Projekt lassen sich [nur mit Verbindung](https://github.com/WRDoll770/EventPlanner/issues/470) öffnen und hinzufügen. Über den temporären Server gleichen sich [nur Projektdaten](https://github.com/WRDoll770/EventPlanner/issues/469) ab, etwa Aufgaben, Packliste, Strom und DMX. Browser lesen dort nur mit.
+- **Geht nicht:** Showfiles der grandMA3 einlesen. Der Weg führt über den [MVR-Export am Pult](crates/planner-core/README.md#was-sich-aus-dateien-auslesen-lässt-geprüft-am-21122026).
+
+Alles Weitere steht in den [offenen Issues](https://github.com/WRDoll770/EventPlanner/issues).
+
+## Loslegen
+
+**Server und Website** laufen mit Docker:
+
+```sh
+git clone https://github.com/WRDoll770/EventPlanner.git
+cd EventPlanner
+EP_COMMIT=$(git rev-parse HEAD) docker compose up --detach --wait
+docker compose logs | grep Einmalcode
+```
+
+Öffne danach <http://localhost:8080> und richte den Server mit dem Einmalcode ein. Andere Geräte brauchen eine Adresse mit HTTPS. Alles dazu steht in [docs/server.md](docs/server.md), Backups erklärt [docs/backup.md](docs/backup.md).
+
+**Die Desktop-App** für Mac, Windows und Linux geht mit und ohne Server. Wo es fertige Pakete gibt und wie du sie selbst baust, steht in [crates/ep-app/README.md](crates/ep-app/README.md#fertige-pakete).
 
 ## Was die App können soll
 
+Was davon noch fehlt, steht oben unter [Stand](#stand).
+
 - **Projekte** mit Location, Dauer und optional einem 3D-Modell
+- **Kalender:** Projekte als Datei exportieren oder in Kalender-Apps anzeigen, siehe [docs/KALENDER.md](docs/KALENDER.md)
 - **Dateien** in Ordnern wie Licht, Ton und Video, mit Freigaben für Nutzer und nach außen
-- **Stromplaner:** Welches Gerät hängt an welcher Zuleitung, ohne sie zu überlasten?
+- **Tempshare:** Dateien kurz per QR-Code weitergeben, vor allem im lokalen Netz
+- **Stromplaner:** Welches Gerät hängt an welcher Zuleitung, ohne sie zu überlasten? Das Ergebnis ist eine Planungshilfe, eine Elektrofachkraft muss den Plan prüfen.
 - **DMX-Planer:** Adressen, Nodes und Kabelwege in 2D und 3D, mit Import aus MVR und GDTF
 - **Material und Packliste:** Was ist wo, und ist es schon für ein anderes Projekt eingeplant?
 - **Checkliste** mit allem, was im Projekt noch offen ist
+- **Chat** in jedem Projekt und als Direktnachricht, mit Bildern, Sprachnachrichten und Dateien
 - **GDTF-Share, Plugin-Share** für Lichtpult-Plugins **und Wiki**
-- **Nutzerverwaltung,** in der Admins Rechte vergeben, dazu Owner, die das für ihr Projekt tun
-- **Eigener Server** mit Docker, dazu ein temporärer Server im lokalen Netz, falls der Hauptserver ausfällt
+- **Nutzerverwaltung,** in der Admins Rechte vergeben, dazu Owner, die das für ihr Projekt tun. Anmeldung mit lokalem Konto oder über OIDC, zum Beispiel Keycloak
+- **Offline arbeiten:** Änderungen gleichen sich später ab. Bei Konflikten gilt der neueste Stand, oder eine Person mit dem Recht dazu entscheidet.
+- **Eigener Server** mit Docker, auf Wunsch mit einem [zweiten](docs/ZWEITER-SERVER.md), der bei einem Ausfall übernimmt. Ist keiner erreichbar, springt ein PC als [temporärer Server](docs/TEMPORAERER-SERVER.md) im lokalen Netz ein.
 
 Die vollständigen Vorgaben stehen in [docs/ANFORDERUNGEN.md](docs/ANFORDERUNGEN.md), das technische Konzept in [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md).
 
