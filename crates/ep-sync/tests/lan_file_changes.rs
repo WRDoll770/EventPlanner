@@ -343,6 +343,17 @@ async fn a_new_file_waits_until_the_pc_has_its_content() {
     eventually(&alex.lan.store, &free).await;
     sleep(A_WHILE).await;
     assert!(!has(&pc.lan.store, &waiting[..1]).await);
+    // Auch nicht, wenn das Gerät gerade dabei ist, etwas anderes zu schicken.
+    for number in 0..100 {
+        let new = content(100 + number);
+        kim.lan.store.add_new_content(new).await.unwrap();
+        let file = Id::from_u128(1_000 + u128::from(number));
+        let waiting = kim.create(file, Some(PLANS), new).await;
+        let other = Id::from_u128(2_000 + u128::from(number));
+        let free = kim.create(other, Some(PLANS), content(2)).await;
+        eventually(&pc.lan.store, &free).await;
+        assert!(!has(&pc.lan.store, &waiting[..1]).await);
+    }
     kim.given.send_replace([new].into());
     eventually(&alex.lan.store, &waiting).await;
 

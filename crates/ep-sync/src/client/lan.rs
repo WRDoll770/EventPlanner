@@ -432,7 +432,7 @@ impl Lan {
                     send(writer, &PcMessage::Changes(batch).to_json()).await?;
                 }
             }
-            let unconfirmed = news.unconfirmed(self, is_wanted).await?;
+            let unconfirmed = news.unconfirmed(self, is_wanted, None).await?;
             for batch in batches(unconfirmed, SignedEntry::json_size) {
                 send(writer, &PcMessage::Changes(batch).to_json()).await?;
             }
@@ -483,16 +483,14 @@ impl Lan {
                     send(writer, &GuestMessage::Confirmed(batch).to_json()).await?;
                 }
             }
-            let waiting = match &mut files {
-                Some(files) => self.files_to_wait_for(files).await?,
+            let given = match &mut files {
+                Some(files) => files.given.borrow_and_update().clone(),
                 None => BTreeSet::new(),
             };
             let is_own = |change: &ChangeContent, _, _: &Known| {
-                change.author == account
-                    && change.timestamp.device() == own_device
-                    && !waiting.contains(&change.object)
+                change.author == account && change.timestamp.device() == own_device
             };
-            let own = by_object(news.unconfirmed(self, is_own).await?);
+            let own = by_object(news.unconfirmed(self, is_own, Some(&given)).await?);
             let size = |entries: &Vec<_>| entries.iter().map(SignedEntry::json_size).sum();
             for batch in batches(own, size) {
                 let batch = batch.into_iter().flatten().collect();
@@ -627,19 +625,15 @@ impl Lan {
             && self.sees_file(pass, file, &known))
     }
 
-    /// Eigene Dateien, deren neuen Inhalt der PC noch nicht hat.
+    /// Dateien aus `outbox`, deren neuen Inhalt der PC noch nicht hat. In `given` steht, was
+    /// er schon hat.
     async fn files_to_wait_for(
         &self,
-        files: &mut GuestFiles,
+        outbox: &[Change],
+        given: &BTreeSet<FileContent>,
     ) -> Result<BTreeSet<ObjectRef>, LanEnded> {
-        // Zuerst das Gegebene. Kommt danach ein Inhalt dazu, wartet er nur kurz.
-        let given = files.given.borrow_and_update().clone();
         let new = self.store.new_contents().await?;
-        let missing: BTreeSet<_> = new.difference(&given).copied().collect();
-        if missing.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let outbox = self.store.outbox().await?;
+        let missing: BTreeSet<_> = new.difference(given).copied().collect();
         let changes = outbox.iter().map(|change| &change.content);
         Ok(files_missing_content(changes, &missing))
     }
@@ -802,10 +796,14 @@ impl<'a> News<'a> {
         Ok(Some(receipts.collect()))
     }
 
+    /// Alles Unbestätigte aus `wanted`, das auf dieser Verbindung noch nicht unterwegs war.
+    /// Auf dem Gerät steht in `given`, welche neuen Inhalte der PC schon hat. Dateien mit
+    /// anderen neuen Inhalten warten.
     async fn unconfirmed(
         &mut self,
         lan: &Lan,
         wanted: impl Fn(&ChangeContent, LanPlace, &Known) -> bool,
+        given: Option<&BTreeSet<FileContent>>,
     ) -> Result<Vec<SignedEntry>, LanEnded> {
         let outbox = self.store.outbox().await?;
         if outbox
@@ -819,12 +817,18 @@ impl<'a> News<'a> {
         // Das muss derselbe Stand sein. Sonst fehlte hier vielleicht ein Umzug, nach dem
         // jemand eine Datei nicht mehr sehen darf.
         known.file_changes = lan.file_changes(changes(), &known);
+        // Auch das muss derselbe Stand sein. Sonst ginge eine Datei, die gerade dazukam, vor
+        // ihrem Inhalt weg.
+        let waiting = match given {
+            Some(given) => lan.files_to_wait_for(&outbox, given).await?,
+            None => BTreeSet::new(),
+        };
         let own_device = lan.key.public().id();
         let mut entries = Vec::new();
         for Change { content, signature } in outbox {
             let place = lan.place_of(&content, &known);
             let is_wanted = place.is_some_and(|place| wanted(&content, place, &known));
-            if !is_wanted || self.sent.contains(&content.id) {
+            if !is_wanted || waiting.contains(&content.object) || self.sent.contains(&content.id) {
                 continue;
             }
             let (id, device) = (content.id, content.timestamp.device());
