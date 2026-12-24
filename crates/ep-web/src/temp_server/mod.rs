@@ -135,6 +135,7 @@ mod tests {
             browser_way: None,
             file_limit: None,
             chats: Vec::new(),
+            has_material_and_wiki: false,
         }
     }
 

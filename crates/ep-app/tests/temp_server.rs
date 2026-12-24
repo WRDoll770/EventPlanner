@@ -18,7 +18,8 @@ use common::{TestServer, browse_through, start_provider_behind};
 use ep_app::{AppError, Backend, LocalNetwork, OwnNetwork, WebFile, WebFiles};
 use ep_core::{
     Action, ChatMessage, ChatTarget, Field, Id, JoinState, ObjectRef, Permission, PermissionSet,
-    Person, Project, SwitchTimes, Value, WallTime,
+    Person, Project, StockDraft, StockItem, StockUnit, SwitchTimes, UnitDraft, Value, WallTime,
+    WikiDraft, WikiPage,
 };
 use ep_discovery::{Identity, KeyServer, SearchError};
 use ep_json::{
@@ -223,6 +224,48 @@ impl App {
         messages.map(|message| message.id.as_u128()).collect()
     }
 
+    /// Legt Material, ein einzelnes Gerät davon oder eine Wiki-Seite an, je nach Objekt.
+    async fn create(&self, object: ObjectRef, actions: Vec<Action>) {
+        let actions = actions.into_iter().map(|action| (object, action));
+        self.write(actions.collect()).await;
+    }
+
+    async fn create_material(&self, id: Id, title: &str) {
+        let draft = StockDraft {
+            title: title.to_owned(),
+            quantity: Some(4),
+            ..StockDraft::default()
+        };
+        let actions = draft.check().unwrap().create();
+        self.create(StockItem::object(id), actions).await;
+    }
+
+    async fn create_page(&self, id: Id, title: &str) {
+        let draft = WikiDraft {
+            title: title.to_owned(),
+            text: "Zuerst das Licht".to_owned(),
+        };
+        let actions = draft.check().unwrap().create();
+        self.create(WikiPage::object(id), actions).await;
+    }
+
+    /// Was hier von Material, einzelnen Geräten und Wiki zu sehen ist.
+    async fn common(&self) -> Vec<String> {
+        let state = self.state().await.current;
+        let material = StockItem::all(&state).into_iter().map(|item| item.title);
+        let units = StockUnit::all(&state).into_iter();
+        let pages = WikiPage::all(&state).into_iter().map(|page| page.title);
+        let units = units.map(|unit| unit.serial_number);
+        material.chain(units).chain(pages).collect()
+    }
+
+    async fn until_common(&self, wanted: &[&str]) {
+        self.until(&format!("{wanted:?}"), async |_| {
+            self.common().await == wanted
+        })
+        .await;
+    }
+
     async fn until_messages(&self, wanted: &[u128]) {
         self.until(&format!("Nachrichten {wanted:?}"), async |_| {
             self.messages().await == wanted
@@ -336,9 +379,14 @@ impl App {
         key.into_inner().unwrap()
     }
 
-    async fn until_pass(&self, fits: impl Fn(&Json) -> bool) {
+    /// Der Speicher unter der App, mit allem, was die Oberfläche nicht zeigt.
+    async fn store(&self) -> Store {
         let file = format!("event-planner-{}.db", self.account.unwrap());
-        let store = Store::open(self.folder.path().join(file)).await.unwrap();
+        Store::open(self.folder.path().join(file)).await.unwrap()
+    }
+
+    async fn until_pass(&self, fits: impl Fn(&Json) -> bool) {
+        let store = self.store().await;
         let waiting = async {
             loop {
                 if let Some((content, _)) = store.device_pass().await.unwrap()
@@ -374,6 +422,18 @@ async fn choose_pc(kim: &App, owner: &str) {
     kim.send("PUT", "api/temp-server", body).await;
 }
 
+/// Kim gibt einer Person diese Rechte.
+async fn grant(kim: &App, person: &App, permissions: &[&str]) {
+    for permission in permissions {
+        let body = json!({
+            "account": person.account.unwrap().to_string(),
+            "permission": permission,
+            "enabled": true,
+        });
+        kim.send("PUT", "api/accounts/permission", body).await;
+    }
+}
+
 /// Ein Hauptserver und drei Apps. Der PC gehört Kim und stellt nur die Gala bereit.
 struct Team {
     server: Option<TestServer>,
@@ -404,14 +464,7 @@ impl Team {
             let body = json!({ "name": name, "password": PASSWORD });
             pc.send("POST", "api/accounts", body).await;
             let guest = App::new(&address, &cable, times).await.sign_in(name).await;
-            for permission in ["read_projects", "edit_projects"] {
-                let body = json!({
-                    "account": guest.account.unwrap().to_string(),
-                    "permission": permission,
-                    "enabled": true,
-                });
-                pc.send("PUT", "api/accounts/permission", body).await;
-            }
+            grant(&pc, &guest, &["read_projects", "edit_projects"]).await;
             guest.until_names(&["Gala"]).await;
             guests.push(guest);
         }
@@ -442,6 +495,26 @@ impl Team {
     /// Schaltet den Hauptserver aus und liefert seine Adresse.
     async fn lose_server(&mut self) -> String {
         self.server.take().unwrap().stop().await
+    }
+
+    /// Macht statt Kim das Gerät von Alex zum PC und verbindet alle neu.
+    async fn with_pc_of_alex(mut self) -> Self {
+        choose_pc(&self.pc, "Alex").await;
+        // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+        self.alex = self.alex.restart().await;
+        self.alex
+            .until_pass(|pass| pass["temp_server"]["key"] == pass["device"])
+            .await;
+        let key = self.alex.device_key().await;
+        self.pc = self.pc.restart().await;
+        self.zoe = self.zoe.restart().await;
+        for guest in [&self.pc, &self.zoe] {
+            guest
+                .until_pass(|pass| pass["temp_server"]["key"] == key)
+                .await;
+            guest.until_online().await;
+        }
+        self
     }
 
     async fn return_server(&mut self, address: &str) {
@@ -532,14 +605,8 @@ async fn team_works_on_through_the_pc_and_returns_to_the_main_server() {
 async fn project_chat_works_without_the_main_server() {
     let mut team = Team::new(TIMES).await;
     for guest in [&team.alex, &team.zoe] {
-        for permission in ["read_chat", "write_chat", "read_direct", "write_direct"] {
-            let body = json!({
-                "account": guest.account.unwrap().to_string(),
-                "permission": permission,
-                "enabled": true,
-            });
-            team.pc.send("PUT", "api/accounts/permission", body).await;
-        }
+        let permissions = ["read_chat", "write_chat", "read_direct", "write_direct"];
+        grant(&team.pc, guest, &permissions).await;
     }
     // Beim nächsten Verbinden kommt der neue Ausweis sofort.
     team.alex = team.alex.restart().await;
@@ -617,28 +684,9 @@ async fn project_chat_works_without_the_main_server() {
 /// er nichts davon.
 #[tokio::test]
 async fn pc_keeps_no_messages_its_person_may_not_read() {
-    let mut team = Team::new(TIMES).await;
-    let body = json!({
-        "account": team.zoe.account.unwrap().to_string(),
-        "permission": "write_chat",
-        "enabled": true,
-    });
-    team.pc.send("PUT", "api/accounts/permission", body).await;
-    choose_pc(&team.pc, "Alex").await;
-    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
-    team.alex = team.alex.restart().await;
-    team.alex
-        .until_pass(|pass| pass["temp_server"]["key"] == pass["device"])
-        .await;
-    let key = team.alex.device_key().await;
-    team.pc = team.pc.restart().await;
-    team.zoe = team.zoe.restart().await;
-    for guest in [&team.pc, &team.zoe] {
-        guest
-            .until_pass(|pass| pass["temp_server"]["key"] == key)
-            .await;
-        guest.until_online().await;
-    }
+    let team = Team::new(TIMES).await;
+    grant(&team.pc, &team.zoe, &["write_chat"]).await;
+    let mut team = team.with_pc_of_alex().await;
 
     let address = team.lose_server().await;
     team.alex.until_status(TempServerState::Hosting).await;
@@ -654,6 +702,148 @@ async fn pc_keeps_no_messages_its_person_may_not_read() {
     }
     team.pc.until_messages(&[100]).await;
     assert_eq!(team.alex.messages().await, []);
+}
+
+const LAMP: Id = Id::from_u128(200);
+const CABLE: Id = Id::from_u128(201);
+const UNIT: Id = Id::from_u128(202);
+const PAGE: Id = Id::from_u128(203);
+const OF_ZOE: Id = Id::from_u128(204);
+
+/// Material und Wiki gehen über den PC, mit den Rechten aus dem Ausweis.
+#[tokio::test]
+async fn material_and_wiki_work_without_the_main_server() {
+    let mut team = Team::new(TIMES).await;
+    let reads = ["read_material", "read_wiki"];
+    grant(&team.pc, &team.zoe, &reads).await;
+    grant(&team.pc, &team.alex, &reads).await;
+    grant(&team.pc, &team.alex, &["edit_material", "edit_wiki"]).await;
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    team.alex = team.alex.restart().await;
+    team.zoe = team.zoe.restart().await;
+    for (guest, last) in [(&team.alex, "edit_wiki"), (&team.zoe, "read_wiki")] {
+        guest
+            .until_pass(|pass| {
+                let codes = pass["permissions"].as_array().unwrap();
+                codes.contains(&json!(last))
+            })
+            .await;
+        guest.until_online().await;
+    }
+    team.alex.create_material(LAMP, "Lampe").await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_common(&["Lampe"]).await;
+        app.until_nothing_waits().await;
+    }
+
+    team.pc.until_status(TempServerState::Unused).await;
+    let address = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    team.pc.accept(&team.alex).await;
+    team.pc.accept(&team.zoe).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        let overview = app.backend.temp_server().await.unwrap();
+        assert!(overview.has_material_and_wiki);
+    }
+
+    // Ohne das Recht zu schreiben nimmt der PC nichts an.
+    team.zoe.create_material(OF_ZOE, "Nebel").await;
+    team.alex.create_material(CABLE, "Kabel").await;
+    let unit = UnitDraft {
+        serial_number: "BEISPIEL-1".to_owned(),
+        ..UnitDraft::default()
+    };
+    let actions = unit.check().unwrap().create(CABLE);
+    team.alex.create(StockUnit::object(UNIT), actions).await;
+    team.alex.create_page(PAGE, "Aufbau").await;
+    let all = ["Kabel", "Lampe", "BEISPIEL-1", "Aufbau"];
+    team.pc.until_common(&all).await;
+    team.alex.until_common(&all).await;
+    let with_own = ["Kabel", "Lampe", "Nebel", "BEISPIEL-1", "Aufbau"];
+    team.zoe.until_common(&with_own).await;
+    // Auch was am PC selbst entsteht, kommt an.
+    let delete = (StockItem::object(LAMP), Action::Delete);
+    team.pc.write(vec![delete]).await;
+    let left = ["Kabel", "BEISPIEL-1", "Aufbau"];
+    team.alex.until_common(&left).await;
+    team.zoe
+        .until_common(&["Kabel", "Nebel", "BEISPIEL-1", "Aufbau"])
+        .await;
+
+    team.return_server(&address).await;
+    let mut known = Vec::new();
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_nothing_waits().await;
+        app.until_common(&left).await;
+        app.until_status(TempServerState::Unused).await;
+        let overview = app.backend.temp_server().await.unwrap();
+        assert!(!overview.has_material_and_wiki);
+        let state = app.state().await;
+        let objects = [LAMP, CABLE, UNIT].map(StockItem::object);
+        let objects = objects.into_iter().chain([WikiPage::object(PAGE)]);
+        let ids = objects.map(|object| {
+            let changes = state.history.object_changes(object);
+            changes.map(|change| change.id).collect::<Vec<_>>()
+        });
+        known.push(ids.collect::<Vec<_>>());
+    }
+    // Jede Änderung steht überall genau einmal.
+    assert!(known.iter().all(|ids| *ids == known[0]), "{known:?}");
+    let mut ids: Vec<_> = known[0].iter().flatten().collect();
+    let count = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), count);
+}
+
+/// Der PC gibt auch Material und Wiki weiter, die seine Person nicht lesen darf. Zu sehen
+/// bekommt sie davon nichts, und danach ist es wieder weg.
+#[tokio::test]
+async fn pc_passes_on_material_its_person_may_not_read() {
+    let team = Team::new(TIMES).await;
+    grant(&team.pc, &team.zoe, &["edit_material", "edit_wiki"]).await;
+    let mut team = team.with_pc_of_alex().await;
+    team.zoe
+        .until_pass(|pass| {
+            let codes = pass["permissions"].as_array().unwrap();
+            codes.contains(&json!("edit_wiki"))
+        })
+        .await;
+
+    let address = team.lose_server().await;
+    team.alex.until_status(TempServerState::Hosting).await;
+    team.alex.accept(&team.pc).await;
+    team.alex.accept(&team.zoe).await;
+    team.zoe.create_material(CABLE, "Kabel").await;
+    team.zoe.create_page(PAGE, "Aufbau").await;
+    team.pc.until_common(&["Kabel", "Aufbau"]).await;
+    // Es ist da, sonst hätte Kim es nicht bekommen.
+    let hidden = [StockItem::object(CABLE), WikiPage::object(PAGE)];
+    let store = team.alex.store().await;
+    let stored = async || {
+        let history = store.load().await.unwrap();
+        let counts = hidden.map(|object| history.object_changes(object).count());
+        counts.into_iter().sum::<usize>()
+    };
+    assert!(stored().await > 0);
+    let shown = team.alex.state().await.history;
+    for object in hidden {
+        assert_eq!(shown.object_changes(object).count(), 0);
+    }
+
+    team.return_server(&address).await;
+    for app in [&team.pc, &team.zoe] {
+        app.until_nothing_waits().await;
+        app.until_status(TempServerState::Unused).await;
+    }
+    team.pc.until_common(&["Kabel", "Aufbau"]).await;
+    let is_gone = async {
+        while stored().await > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, is_gone).await.unwrap();
+    assert_eq!(team.alex.common().await, [""; 0]);
 }
 
 /// Solange Server 2 einspringt, bleibt der PC still. Erst wenn beide fehlen, ist er dran.
@@ -871,6 +1061,37 @@ async fn pc_chosen_during_a_short_contact_takes_over() {
     kim.until_pass_names_a_pc().await;
     server.stop().await;
     kim.until_status(TempServerState::Hosting).await;
+}
+
+/// Während der PC einspringt, legt ein Admin einen anderen fest. Der Hauptserver fällt
+/// wieder aus, bevor er lange genug da war.
+#[tokio::test]
+async fn replaced_pc_stops_and_asks_the_new_one() {
+    // So lange bleibt er in diesem Test nie erreichbar.
+    let times = SwitchTimes {
+        back: Duration::from_secs(60 * 60),
+        ..TIMES
+    };
+    let mut team = Team::new(times).await;
+    let address = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    team.return_server(&address).await;
+    team.pc.until_online().await;
+    choose_pc(&team.pc, "Alex").await;
+
+    // Beim nächsten Verbinden kommt der neue Ausweis sofort.
+    team.lose_server().await;
+    team.return_server(&address).await;
+    let key = team.alex.device_key().await;
+    for app in [&team.pc, &team.alex] {
+        app.until_pass(|pass| pass["temp_server"]["key"] == key)
+            .await;
+    }
+    team.lose_server().await;
+    team.alex.until_status(TempServerState::Hosting).await;
+    team.alex.accept(&team.pc).await;
+    team.alex.name_project(GALA, "Gala bei Alex").await;
+    team.pc.until_names(&["Gala bei Alex"]).await;
 }
 
 /// Der Hauptserver nimmt Verbindungen an, antwortet aber nicht. Die laufende Anfrage

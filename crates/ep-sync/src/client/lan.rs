@@ -43,7 +43,8 @@ pub struct Lan {
     pub store: Store,
     /// Der eigene Schlüssel, siehe [`super::device_key`].
     pub key: SecretKey,
-    /// Der PC aus dem eigenen Ausweis. Nur seine Projekte werden abgeglichen.
+    /// Der PC aus dem eigenen Ausweis. Was abgeglichen wird, sagt
+    /// [`TempServerPc::place_of`].
     pub pc: TempServerPc,
 }
 
@@ -273,8 +274,8 @@ impl Lan {
         Ok(())
     }
 
-    /// Speichert geprüfte Änderungen aus den bereitgestellten Projekten. Liefert, ob
-    /// etwas Neues dabei war.
+    /// Speichert von den geprüften Änderungen alle, die über den PC gehen dürfen.
+    /// Liefert, ob etwas Neues dabei war.
     async fn save_shared(&self, entries: Vec<SignedEntry>) -> Result<bool, LanEnded> {
         let own_device = self.key.public().id();
         let mut changes: Vec<Change> = entries.into_iter().filter_map(into_change).collect();

@@ -5,7 +5,7 @@ use std::{
 };
 
 use ep_core::{
-    Action, Change, ChangeContent, Decision, Entry, HiddenBooking, Id, ObjectRef, Project,
+    Action, Area, Change, ChangeContent, Decision, Entry, HiddenBooking, Id, ObjectRef, Project,
     WallTime, hand_over,
 };
 use ep_json::{
@@ -15,7 +15,7 @@ use ep_json::{
 use ep_store::Store;
 use ep_sync::hidden_bookings_to_json;
 
-use crate::{AppError, identity::new_id};
+use crate::{AppError, identity::new_id, viewer::Viewer};
 
 /// Eine Datenbank und wer darin schreibt.
 ///
@@ -35,6 +35,8 @@ pub struct Person {
     pub resolves_in: BTreeMap<String, bool>,
     pub names: BTreeMap<String, String>,
     pub absent: BTreeMap<String, Absence>,
+    /// Siehe [`Viewer::unreadable`].
+    pub unreadable: BTreeSet<Area>,
 }
 
 /// Warum [`Store::save_planned`] nichts gespeichert hat.
@@ -63,7 +65,7 @@ impl Workspace {
 
     /// Der Stand, so wie ihn die Oberfläche aus [`Self::load`] liest.
     pub async fn current(&self, person: &Person) -> Result<Snapshot, AppError> {
-        Ok(self.contents().await?.snapshot(self.author, person))
+        Ok(self.contents(person).await?.snapshot(self.author, person))
     }
 
     /// Speichert alles aus `request` oder nichts.
@@ -166,7 +168,7 @@ impl Workspace {
 
     /// Alle Änderungen hier, auch die abgelehnten.
     pub async fn known_ids(&self) -> Result<BTreeSet<Id>, AppError> {
-        let changes = self.contents().await?.changes;
+        let changes = self.contents(&Person::default()).await?.changes;
         Ok(changes
             .into_iter()
             .map(|entry| entry.change.content.id)
@@ -233,7 +235,7 @@ impl Workspace {
     }
 
     async fn answer(&self, done: bool, person: &Person) -> Result<Answer, AppError> {
-        let contents = self.contents().await?;
+        let contents = self.contents(person).await?;
         Ok(Answer {
             done,
             entries: contents.changes.iter().map(encode).collect(),
@@ -248,10 +250,10 @@ impl Workspace {
         })
     }
 
-    async fn contents(&self) -> Result<Contents, AppError> {
+    async fn contents(&self, person: &Person) -> Result<Contents, AppError> {
         // In dieser Reihenfolge fehlt nichts, was der Server dazwischen ablehnt.
         let state = self.store.snapshot().await?;
-        let mut contents = Contents::accepted(&state);
+        let mut contents = Contents::accepted(&state, &self.viewer(person));
         for (entry, refusal) in self.store.refused().await? {
             let state = SyncState {
                 written_at: None,
@@ -285,16 +287,24 @@ impl Workspace {
     }
 
     fn snapshot(&self, state: &ep_store::Snapshot, person: &Person) -> Snapshot {
-        Contents::accepted(state).snapshot(self.author, person)
+        Contents::accepted(state, &self.viewer(person)).snapshot(self.author, person)
+    }
+
+    fn viewer(&self, person: &Person) -> Viewer {
+        Viewer {
+            account: Some(self.author),
+            unreadable: person.unreadable.clone(),
+        }
     }
 }
 
 impl Contents {
-    /// Alles, was der Server nicht abgelehnt hat.
-    fn accepted(state: &ep_store::Snapshot) -> Self {
+    /// Alles, was der Server nicht abgelehnt hat und `viewer` sehen darf.
+    fn accepted(state: &ep_store::Snapshot, viewer: &Viewer) -> Self {
         let changes = state
             .history
             .iter()
+            .filter(|(content, _)| viewer.sees(content, state))
             .map(|(content, signature)| {
                 let confirmed = !state.unconfirmed.contains(&content.id);
                 let may_resolve = state.may_resolve.contains(&content.id);

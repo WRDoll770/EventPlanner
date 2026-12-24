@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{DevicePass, Id, JoinState, SwitchTimes, WallTime};
+use ep_core::{DevicePass, Id, JoinState, SwitchTimes, TempServerPc, WallTime};
 use ep_discovery::{
     Errand, Guest, Host, Identity, JoinFailed, Joined, JoiningDevice, PcStream, join, join_to_share,
 };
@@ -40,7 +40,7 @@ use ep_sync::{
         lan::{BridgeTalk, Lan, LanStatus},
         trusted_servers,
     },
-    join::{Answer, CHAT_VERSION, Purpose, TunnelId},
+    join::{Answer, CHAT_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId},
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
 };
 use tokio::{
@@ -62,6 +62,7 @@ use crate::{
     lan_website::{self, Room},
     server::Http,
     traffic::Traffic,
+    viewer::Viewer,
     workspace::local_time,
 };
 
@@ -97,6 +98,8 @@ pub struct TempServerOverview {
     pub file_limit: Option<u64>,
     /// Projekte, deren Chat gerade über den temporären Server geht.
     pub chats: BTreeSet<Id>,
+    /// Gehen gerade auch Material und Wiki über den temporären Server?
+    pub has_material_and_wiki: bool,
 }
 
 impl From<TempServerOverview> for ep_json::TempServer {
@@ -123,6 +126,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             browser_way: overview.browser_way,
             file_limit: overview.file_limit,
             chats: overview.chats.iter().map(Id::to_string).collect(),
+            has_material_and_wiki: overview.has_material_and_wiki,
         }
     }
 }
@@ -242,6 +246,7 @@ impl TempServer {
             browser_way: helping.browser_way(),
             file_limit: helping.file_limit(&main_server),
             chats: helping.chats,
+            has_material_and_wiki: helping.has_material_and_wiki,
         }
     }
 
@@ -336,7 +341,7 @@ enum Role {
         /// Wem er gehört.
         name: String,
         valid_for: Duration,
-        may_let_browsers_in: bool,
+        for_browsers: Option<Viewer>,
         may_share: bool,
     },
     /// Es arbeitet über den PC.
@@ -367,10 +372,16 @@ impl AtPc<'_> {
         self.runner.detour.send_replace(way);
     }
 
-    /// Der Chat dieser Projekte geht ab jetzt über den temporären Server.
-    fn set_chats(&self, projects: BTreeSet<Id>) {
-        let helping = &self.runner.helping;
-        helping.send_modify(|helping| helping.chats = projects);
+    /// Was ab jetzt außer den Projekten über den temporären Server geht. Ein PC mit einer
+    /// älteren `version` gibt weniger weiter.
+    fn set_shared(&self, pc: &TempServerPc, version: u32) {
+        self.runner.helping.send_modify(|helping| {
+            if version >= CHAT_VERSION {
+                helping.chats.clone_from(&pc.projects);
+            }
+            helping.has_material_and_wiki =
+                version >= MATERIAL_AND_WIKI_VERSION && !pc.projects.is_empty();
+        });
     }
 
     /// Können gerade kleine Dateien über ein anderes Gerät gehen?
@@ -409,6 +420,7 @@ impl Drop for AtPc<'_> {
             helping.through = None;
             helping.takes_files = false;
             helping.chats.clear();
+            helping.has_material_and_wiki = false;
             helping.set_wishes(Vec::new());
             helping.pc = Nearness::Unknown;
         });
@@ -460,25 +472,21 @@ impl Runner {
                     Role::Pc {
                         lan,
                         valid_for,
-                        may_let_browsers_in,
+                        for_browsers,
                         may_share,
                         name,
                         ..
                     },
                 ))) => {
+                    let pc = lan.pc.clone();
                     let mut sharing = JoinSet::new();
-                    let hosting = self.host(
-                        lan,
-                        &servers,
-                        may_let_browsers_in,
-                        may_share,
-                        &name,
-                        &mut sharing,
-                    );
+                    let hosting =
+                        self.host(lan, &servers, for_browsers, may_share, &name, &mut sharing);
                     let hosting = timeout(valid_for, hosting);
                     let (is_back, failure) = tokio::select! {
                         ended = hosting => (false, ended.ok()),
                         () = main.until_switch(true) => (true, None),
+                        () = self.until_reassigned(&pc) => (true, None),
                     };
                     if is_back {
                         finishing
@@ -494,6 +502,7 @@ impl Runner {
                     tokio::select! {
                         () = self.visit(&lan, &pass, &servers, &mut main, &joined) => {}
                         () = self.share(&lan, &pass, &servers, joined.subscribe(), &mut finishing) => {}
+                        () = self.until_reassigned(&lan.pc) => {}
                     }
                 }
                 // Ohne gültigen Ausweis bleibt nur das Arbeiten allein.
@@ -656,6 +665,25 @@ impl Runner {
         Ok(pass.map(|pass| (servers, signed, pass)))
     }
 
+    /// Wartet auf einen neuen Ausweis, in dem ein anderer PC steht, andere Projekte oder
+    /// gar kein temporärer Server mehr.
+    ///
+    /// Den kann ein Gerät bekommen, während es noch mit dem alten arbeitet. Fällt der
+    /// Hauptserver gleich wieder aus, gäbe es sonst zwei temporäre Server.
+    async fn until_reassigned(&self, pc: &TempServerPc) {
+        let mut saved = self.store.saved();
+        loop {
+            saved.borrow_and_update();
+            // Ein abgelaufener Ausweis sagt nichts über einen anderen PC.
+            if let Ok(Some((_, _, pass))) = self.valid_pass().await
+                && pass.temp_server.as_ref() != Some(pc)
+            {
+                return;
+            }
+            news(&mut saved).await;
+        }
+    }
+
     async fn role(&self) -> Result<Option<(Vec<PublicKey>, Role)>, AppError> {
         let Some((servers, signed, pass)) = self.valid_pass().await? else {
             return Ok(None);
@@ -676,7 +704,7 @@ impl Runner {
                 lan,
                 name: pass.name.as_str().to_owned(),
                 valid_for: Duration::from_millis(left),
-                may_let_browsers_in: pass.reads_projects(),
+                for_browsers: pass.reads_projects().then(|| Viewer::of_pass(&pass)),
                 may_share: pass.may_share_temporarily(),
             }
         } else {
@@ -710,7 +738,7 @@ impl Runner {
         &self,
         lan: Lan,
         servers: &[PublicKey],
-        may_let_browsers_in: bool,
+        for_browsers: Option<Viewer>,
         may_share: bool,
         name: &str,
         sharing: &mut JoinSet<()>,
@@ -728,7 +756,7 @@ impl Runner {
         let mut for_files = bridge.for_files();
         let mut wishes = Vec::new();
         let at_pc = AtPc { runner: self };
-        at_pc.set_chats(lan.pc.projects.clone());
+        at_pc.set_shared(&lan.pc, MATERIAL_AND_WIKI_VERSION);
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -747,12 +775,14 @@ impl Runner {
                 status.servers.clone()
             }
         };
+        let may_let_browsers_in = for_browsers.is_some();
         let website = lan_website::host(
             &self.room,
             self.website.clone(),
             &self.network,
             &lan.store,
             &lan.pc,
+            for_browsers.unwrap_or_default(),
             &main_servers,
         );
         let mut website = std::pin::pin!(website);
@@ -1060,10 +1090,7 @@ impl Runner {
         };
         self.forget_old_answer();
         let at_pc = AtPc { runner: self };
-        // Ein älterer PC gibt den Chat nicht weiter.
-        if version >= CHAT_VERSION {
-            at_pc.set_chats(lan.pc.projects.clone());
-        }
+        at_pc.set_shared(&lan.pc, version);
         self.set_nearness(Nearness::Connected);
         let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
         // Beides läuft in derselben Aufgabe. Wartete sie hier auf Platz, ginge auch nichts
