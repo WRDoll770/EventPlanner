@@ -220,6 +220,18 @@ impl ReceivingApp {
         self.folder.path().join("daten/empfangen.json")
     }
 
+    /// Tut bei geschlossener App so, als wäre es für alle fertigen Dateien Zeit zum
+    /// Löschen. Eine kurze echte Frist liefe auf einem langsamen Rechner zu früh ab.
+    fn let_time_run_out(&self) {
+        let mut saved: Json = serde_json::from_slice(&fs::read(self.list()).unwrap()).unwrap();
+        for file in saved["files"].as_array_mut().unwrap() {
+            let delete_at = &mut file["phase"]["Done"]["delete_at"];
+            assert!(delete_at.is_u64());
+            *delete_at = 1.into();
+        }
+        fs::write(self.list(), saved.to_string()).unwrap();
+    }
+
     async fn ask(&self, link: &str, password: Option<&str>) -> Result<ReceiveAnswer, String> {
         self.receive(link, password, None).await
     }
@@ -451,8 +463,7 @@ async fn copies_disappear_even_if_the_app_was_closed_in_time() {
     let link = sender.share(&files, None).await;
     let address = format!("{}{}", server.address, link.path());
     let mut app = ReceivingApp::start().await;
-    let keep = Duration::from_secs(3);
-    app.receive(&address, None, Some(keep)).await.unwrap();
+    app.receive(&address, None, Some(HOUR)).await.unwrap();
     app.until("beide", |files| {
         let is_done = |file: &ReceivedFile| file.state == ReceivedState::Done;
         (files.len() == 2 && files.iter().all(is_done)).then_some(())
@@ -462,7 +473,7 @@ async fn copies_disappear_even_if_the_app_was_closed_in_time() {
     app.close();
     // Eine davon bearbeitet die Person.
     fs::write(app.downloads().join("b.txt"), "Welt, mit Notizen").unwrap();
-    sleep(keep).await;
+    app.let_time_run_out();
     assert_eq!(app.names(), ["a.txt", "b.txt"]);
 
     app.open().await;
