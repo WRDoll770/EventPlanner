@@ -16,6 +16,8 @@ use tauri::{
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::OnceCell;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod crash;
 mod update;
 
 use crate::{
@@ -639,6 +641,10 @@ pub fn app_with(system: System) -> Builder<Wry> {
             background::watch(app.clone());
             Ok(())
         })
+        .on_webview_ready(|_webview| {
+            #[cfg(target_os = "linux")]
+            crash::watch(&_webview);
+        })
         .on_event(|_app, _event| {
             // Ein Klick auf das Symbol im Dock.
             #[cfg(target_os = "macos")]
@@ -649,7 +655,17 @@ pub fn app_with(system: System) -> Builder<Wry> {
         .build();
     let builder = with_media(Builder::default());
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(background::menu);
+    let builder = {
+        let crashes = std::sync::Mutex::new(crash::Crashes::default());
+        builder
+            .menu(background::menu)
+            .on_web_content_process_terminate(move |webview| {
+                let mut crashes = crashes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                crash::recover(webview, &mut crashes);
+            })
+    };
     builder
         // Zuerst, damit ein zweiter Start nichts anderes öffnet. Er holt nur das
         // Fenster zurück.

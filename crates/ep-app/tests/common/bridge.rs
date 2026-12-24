@@ -1160,10 +1160,19 @@ async fn zoe_sends_files_over_alex() {
     }
     // Alles andere nimmt den Weg nicht. Die eigene Verbindung ohne Umweg gelingt im Test
     // trotzdem, denn getrennt ist nur der Anschluss des Abgleichs.
-    let before = alex.carried().await.bytes;
-    zoe.send("GET", "api/people", Json::Null).await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    assert_eq!(alex.carried().await.bytes, before);
+    // Der Abgleich kann gerade selbst etwas schicken. Ginge die Anfrage den Umweg, bliebe
+    // die Menge aber bei keinem Versuch gleich.
+    let mut stays_away = false;
+    for _ in 0..10 {
+        let before = alex.carried().await.bytes;
+        zoe.send("GET", "api/people", Json::Null).await;
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        stays_away = alex.carried().await.bytes == before;
+        if stays_away {
+            break;
+        }
+    }
+    assert!(stays_away);
 
     // Eine große geht in keine Richtung darüber.
     let film = readable(usize::try_from(LARGEST_BRIDGED_FILE).unwrap() + 1);
