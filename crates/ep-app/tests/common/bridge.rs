@@ -168,7 +168,7 @@ fn everything_arrives_over_the_only_device_with_internet() {
 async fn only_alex_has_internet() {
     let team = Team::behind(TIMES, encrypted).await;
     let Team { pc, alex, zoe, .. } = &team;
-    assert_eq!(pc.bridge().await, BridgeState::Unused);
+    pc.until_bridge(BridgeState::Unused).await;
     pc.uplink().connect(false);
     zoe.uplink().connect(false);
     pc.until_status(TempServerState::Hosting).await;
@@ -252,7 +252,8 @@ async fn pc_is_missing_and_only_alex_has_internet() {
     } = team;
     // Der PC ist ausgeschaltet.
     drop(pc);
-    assert_eq!(alex.bridge().await, BridgeState::Unused);
+    // Beim Starten kann ein Gerät kurz ohne Hauptserver sein und um Hilfe bitten.
+    alex.until_bridge(BridgeState::Unused).await;
     zoe.uplink().connect(false);
     zoe.name_project(FAIR, "Messe von Zoe").await;
 
