@@ -4,7 +4,8 @@
 mod common;
 
 use common::{ALEX, Answer, KIM, Server, http};
-use ep_core::{Id, Permission};
+use ep_core::{Id, Permission, WallTime};
+use ep_store::Store;
 use ep_sync::{
     KeyList, KeyRequest, KnownList, PublicKey, SealingKey, SecretKey, SignedKeyList,
     client::device_key,
@@ -126,4 +127,33 @@ async fn nobody_registers_a_key_for_a_foreign_device_or_account() {
     }
     let list = exchange(&server, &kim, 1, KIM, None).await.unwrap();
     assert_eq!(shown(&list), [(1, KIM, true)]);
+}
+
+/// Der Server merkt sich erst das Gerät und wählt danach aus, wer in der Liste bleibt.
+#[tokio::test]
+async fn one_account_cannot_make_the_list_longer_and_longer() {
+    let server = Server::start(&[Permission::ReadDirect]).await;
+    let (kim, alex) = (server.cookie(KIM).await, server.cookie(ALEX).await);
+    exchange(&server, &kim, 100, KIM, None).await.unwrap();
+    let most = u8::try_from(Store::MAX_MESSAGE_KEYS).unwrap();
+    // Vor weniger als einer Stunde gesehen, damit die Nachfrage daran nichts ändert.
+    let start = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64 - 30 * 60 * 1_000;
+    for number in 1..=most {
+        let key = device(number).public();
+        let seen = WallTime::from_unix_millis(start + u64::from(number));
+        let remembered = server.store.remember_app(key.id(), key.into(), ALEX, seen);
+        assert!(remembered.await.unwrap());
+        exchange(&server, &alex, number, ALEX, None).await.unwrap();
+    }
+    let is_listed = |list: &KeyList, number| list.device(device(number).public().id()).is_some();
+    let list = exchange(&server, &alex, most + 1, ALEX, None)
+        .await
+        .unwrap();
+    assert_eq!(list.devices.len(), usize::from(most) + 1);
+    assert!(!is_listed(&list, 1));
+    assert!((2..=most + 1).all(|number| is_listed(&list, number)));
+    assert!(is_listed(&list, 100));
+    // Das verdrängte bekommt die Liste trotzdem und verdrängt nicht gleich das nächste.
+    let again = exchange(&server, &alex, 1, ALEX, Some(list.known())).await;
+    assert_eq!(again, None);
 }
