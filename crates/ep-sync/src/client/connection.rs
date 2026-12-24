@@ -9,7 +9,7 @@ use std::{
 };
 
 use ep_core::{Change, ChangeContent, ClockOffset, Confirmation, Entry, Id, Refusal, WallTime};
-use ep_store::{Delivery, SignedPlace};
+use ep_store::{Delivery, SignedPlace, WithheldPlace};
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
@@ -487,12 +487,24 @@ impl Receiver<'_> {
             } else if let Some(entry) = self.former().await?.remove(&withheld.entry) {
                 entries.push(entry);
             }
-            places.push(SignedPlace {
-                place: withheld.place,
-                signature: withheld.confirmation,
+            places.push(WithheldPlace {
+                place: SignedPlace {
+                    place: withheld.place,
+                    signature: withheld.confirmation,
+                },
+                entry: withheld.entry.to_bytes(),
             });
         }
-        self.runner.store.withhold(&places, &entries).await?;
+        let store = &self.runner.store;
+        store.withhold(&places, &entries).await?;
+        // Kam etwas davon gerade noch über das lokale Netz, muss auch das weg. Ab jetzt
+        // nimmt der Speicher es nicht mehr an.
+        let mut foreign = self.foreign_unconfirmed().await?;
+        let digests = places.iter().map(|one| EntryDigest::from_bytes(one.entry));
+        let late: Vec<_> = digests.filter_map(|one| foreign.remove(&one)).collect();
+        if !late.is_empty() {
+            store.withhold(&[], &late).await?;
+        }
         self.transit.known.send_replace(known);
         drop(transit);
         self.answered();

@@ -26,7 +26,9 @@ pub use hint::TempServerHint;
 
 /// Gibt es an diesem PC etwas über Geräte zu entscheiden?
 pub fn has_devices(temp_server: &TempServer) -> bool {
-    temp_server.state == TempServerState::Hosting || !temp_server.devices.is_empty()
+    temp_server.state == TempServerState::Hosting
+        || !temp_server.devices.is_empty()
+        || !temp_server.website.browsers.is_empty()
 }
 
 /// Gehört die Seite auch ohne Admin-Rechte ins Menü?
@@ -156,6 +158,10 @@ mod tests {
         assert!(has_devices(&over));
         assert!(has_devices(&with_devices(TempServerState::Hosting, &[])));
         assert!(!has_devices(&TempServer::default()));
+        // Auch gemerkte Browser lassen sich zwischen zwei Ausfällen rauswerfen.
+        let mut remembered = TempServer::default();
+        remembered.website.browsers = hosting.website.browsers;
+        assert!(has_devices(&remembered));
     }
 
     #[test]

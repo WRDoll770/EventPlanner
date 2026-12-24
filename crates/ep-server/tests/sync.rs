@@ -14,8 +14,8 @@ use ep_core::{
 };
 use ep_store::Snapshot;
 use ep_sync::{
-    ClientMessage, Fault, Handshake, Hello, Proof, Receipt, SecretKey, ServerMessage, SignedEntry,
-    Standing, Welcome,
+    ClientMessage, EntryDigest, Fault, Handshake, Hello, Proof, Receipt, SecretKey, ServerMessage,
+    SignedEntry, Standing, Welcome,
     client::{Link, Problem, device_key},
 };
 use futures_util::{SinkExt, StreamExt, future::join_all};
@@ -870,7 +870,9 @@ async fn receive_from(device: &Device, entries: &[Entry]) {
             Entry::Decision(_) => unreachable!(),
         })
         .collect();
-    device.store.save_foreign(&changes).await.unwrap();
+    let digest =
+        |change: &ChangeContent| EntryDigest::of(&Entry::Change(change.clone())).to_bytes();
+    device.store.save_foreign(&changes, digest).await.unwrap();
 }
 
 /// Kennungen der fremden Änderungen, die hier noch unbestätigt stehen.

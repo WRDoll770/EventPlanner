@@ -44,6 +44,8 @@ impl SavedDevice {
             account: self.account.parse().ok()?,
             name: AccountName::new(&self.name).ok()?,
             state: self.state,
+            // Wer es nicht ist, steht nicht in der Datei.
+            is_remembered: self.state == JoinState::Accepted,
         })
     }
 }
@@ -67,6 +69,7 @@ impl Desk {
             .list
             .devices()
             .into_iter()
+            .filter(|known| known.state != JoinState::Accepted || known.is_remembered)
             .map(|known| SavedDevice {
                 device: known.device.to_string(),
                 account: known.account.to_string(),
@@ -101,9 +104,15 @@ mod tests {
             account: Id::from_u128(9),
             name: AccountName::new("Alex").unwrap(),
             state,
+            is_remembered: state == JoinState::Accepted,
         });
+        let once = JoiningDevice {
+            device: Id::from_u128(5),
+            is_remembered: false,
+            ..devices[1].clone()
+        };
         let desk = Desk {
-            list: JoinDesk::restore(devices.clone()),
+            list: JoinDesk::restore(devices.iter().cloned().chain([once])),
             file: Mutex::new(file.clone()),
         };
         desk.save().unwrap();

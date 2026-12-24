@@ -58,6 +58,6 @@ pub use push::PushState;
 pub use server_copy::{Cell, ServerCopy, TableCopy};
 pub use snapshot::{needs_migration, snapshot};
 pub use store::{Delivery, Store};
-pub use sync::{Foreign, MainServer, SignedPlace, Snapshot};
+pub use sync::{Foreign, MainServer, SignedPlace, Snapshot, WithheldPlace};
 pub use temp_server::{AppDevice, ChosenPc, NotChosen};
 pub use user_management::{AccountOverview, NamedAccount, PermissionChange};

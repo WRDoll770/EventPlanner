@@ -27,8 +27,8 @@ use tokio::{
 
 use super::connection::{SEND_TIMEOUT, SILENCE_TIMEOUT};
 use crate::{
-    BadSignature, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing, Unreadable,
-    frame,
+    BadSignature, EntryDigest, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing,
+    Unreadable, frame,
     lan::{BridgeOrder, BridgeReport, GuestMessage, PcMessage, Taken},
     limits,
 };
@@ -224,13 +224,14 @@ impl Lan {
             };
             answers.insert(content.id, rejected);
         }
-        let results = self.store.save_foreign(&accepted).await?;
+        let results = self.store.save_foreign(&accepted, digest_of).await?;
         if results.contains(&Foreign::New) {
             revision.send_modify(|revision| *revision += 1);
         }
         for (change, result) in accepted.iter().zip(results) {
             let answer = match result {
-                Foreign::New | Foreign::Known => Taken::Saved,
+                // Vorenthaltenes hat der Hauptserver schon.
+                Foreign::New | Foreign::Known | Foreign::Withheld => Taken::Saved,
                 Foreign::IdTaken => Taken::DuplicateId,
             };
             answers.insert(change.content.id, answer);
@@ -287,7 +288,7 @@ impl Lan {
             }
             is_shared
         });
-        let results = self.store.save_foreign(&changes).await?;
+        let results = self.store.save_foreign(&changes, digest_of).await?;
         Ok(results.contains(&Foreign::New))
     }
 
@@ -526,6 +527,11 @@ fn as_change(confirmation: &Confirmation) -> Option<&ChangeContent> {
         Entry::Change(change) => Some(change),
         Entry::Decision(_) => None,
     }
+}
+
+/// Dieselbe Prüfsumme, die der Hauptserver zu einem vorenthaltenen Eintrag nennt.
+pub(super) fn digest_of(change: &ChangeContent) -> [u8; 32] {
+    EntryDigest::of(&Entry::Change(change.clone())).to_bytes()
 }
 
 fn into_change(signed: SignedEntry) -> Option<Change> {

@@ -8,9 +8,9 @@ use ep_core::{
     Confirmation, Decision, DevicePass, Entry, Field, Id, ObjectRef, Permission, Place, Scope,
     TempServerPc, Term, Timestamp, Value, WallTime,
 };
-use ep_store::{Delivery, MainServer, SignedPlace, Store};
+use ep_store::{Delivery, MainServer, SignedPlace, Store, WithheldPlace};
 use ep_sync::{
-    PublicKey, Receipt, SecretKey, SignedEntry, Standing,
+    EntryDigest, PublicKey, Receipt, SecretKey, SignedEntry, Standing,
     client::{
         device_key,
         lan::{BridgeTalk, Lan, LanEnded, LanStatus},
@@ -57,6 +57,10 @@ fn change(device: &SecretKey, number: u128) -> ChangeContent {
         seen: [].into(),
         seen_decisions: [].into(),
     }
+}
+
+fn digest_of(change: &ChangeContent) -> [u8; 32] {
+    EntryDigest::of(&Entry::Change(change.clone())).to_bytes()
 }
 
 /// Die Nachricht, die die Änderung mit dieser Kennung anlegt.
@@ -117,6 +121,18 @@ struct Side {
 }
 
 impl Side {
+    /// Als hätte der Hauptserver der Person am PC diesen Eintrag vorenthalten.
+    async fn withhold(&self, confirmation: &Confirmation) {
+        let place = WithheldPlace {
+            place: SignedPlace {
+                place: confirmation.place,
+                signature: confirmation.server_signature.clone(),
+            },
+            entry: EntryDigest::of(&confirmation.accepted.original()).to_bytes(),
+        };
+        self.lan.store.withhold(&[place], &[]).await.unwrap();
+    }
+
     async fn new() -> Self {
         let directory = TempDir::new().unwrap();
         let store = Store::open(directory.path().join("device.db"))
@@ -367,11 +383,7 @@ async fn pc_takes_no_confirmation_up_to_its_own_last_one() {
         receipt(signed, number, Standing::Final, &main_server())
     };
     let first = receipt(1).confirmation;
-    let place = SignedPlace {
-        place: first.place,
-        signature: first.server_signature,
-    };
-    side.lan.store.withhold(&[place], &[]).await.unwrap();
+    side.withhold(&first).await;
     let mut peer = side.serve();
     assert_eq!(peer.next_from_pc().await, PcMessage::Known(1));
     peer.send(&GuestMessage::Known(0).to_json()).await;
@@ -380,6 +392,29 @@ async fn pc_takes_no_confirmation_up_to_its_own_last_one() {
         .await;
     let expected = PcMessage::Changes(vec![signed(2)]);
     assert_eq!(peer.next_from_pc().await, expected);
+    assert_eq!(side.stored().await, [Id::from_u128(2)]);
+}
+
+/// Ein Gast weiß nicht immer, dass der Hauptserver seine Änderung schon hat, und schickt
+/// sie dem PC nach einem Abbruch noch einmal. Käme sie dort wieder an, bliebe sie für
+/// immer liegen, denn der Hauptserver nennt sie kein zweites Mal.
+#[tokio::test]
+async fn pc_does_not_take_back_what_the_main_server_withheld() {
+    let side = Side::new().await;
+    let guest = guest_key();
+    let withheld = sign(&change(&guest, 1), &guest);
+    let new = sign(&change(&guest, 2), &guest);
+    let confirmed = receipt(withheld.clone(), 1, Standing::Final, &main_server());
+    side.withhold(&confirmed.confirmation).await;
+
+    let mut peer = side.serve();
+    assert_eq!(peer.next_from_pc().await, PcMessage::Known(1));
+    peer.send(&GuestMessage::Known(0).to_json()).await;
+    peer.push(vec![withheld, new]).await;
+    // Für den Gast ist beides gut aufgehoben.
+    let saved = |number| (Id::from_u128(number), Taken::Saved);
+    let answers = PcMessage::Answers(vec![saved(1), saved(2)]);
+    assert_eq!(peer.next_from_pc().await, answers);
     assert_eq!(side.stored().await, [Id::from_u128(2)]);
 }
 
@@ -505,7 +540,7 @@ async fn pc_gives_messages_only_to_those_who_may_read_the_chat() {
             }
         });
         store
-            .save_foreign(&foreign.collect::<Vec<_>>())
+            .save_foreign(&foreign.collect::<Vec<_>>(), digest_of)
             .await
             .unwrap();
 

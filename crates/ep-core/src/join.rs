@@ -8,9 +8,14 @@
 //! - die Kennung eines Geräts anhand seines Schlüssels geprüft ist und
 //! - nur der lokale Admin annimmt, ablehnt, sperrt, entsperrt und rauswirft.
 
-use std::{collections::BTreeMap, error::Error, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+    time::Duration,
+};
 
-use crate::Id;
+use crate::{Id, WallTime};
 
 /// Zustand eines Geräts, das sich schon einmal gemeldet hat oder gesperrt ist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,11 +101,27 @@ impl fmt::Display for JoinError {
 
 impl Error for JoinError {}
 
+/// So lange darf ein Browser ohne neue Anfrage wiederkommen, gezählt ab dem letzten
+/// Besuch. Desktop-Apps begrenzt stattdessen ihr Ausweis.
+pub const BROWSER_REMEMBERED_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// Muss ein gemerkter Browser wieder anfragen?
+///
+/// Liegt der letzte Besuch in der Zukunft, ging eine Uhr falsch. Der Abstand zählt dann
+/// genauso, sonst bliebe der Browser vielleicht für immer gemerkt.
+pub const fn is_browser_forgotten(last_visit: WallTime, now: WallTime) -> bool {
+    let distance = now.as_unix_millis().abs_diff(last_visit.as_unix_millis());
+    distance as u128 > BROWSER_REMEMBERED_FOR.as_millis()
+}
+
 /// Alle Geräte, die der temporäre Server kennt.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct JoinRegistry {
     serials: Serials,
     devices: BTreeMap<Id, Entry>,
+    /// Wer nur bis zum Ende dieses Ausfalls angenommen ist. Zählt nur, solange die
+    /// Annahme gilt.
+    once: BTreeSet<Id>,
 }
 
 impl JoinRegistry {
@@ -135,7 +156,31 @@ impl JoinRegistry {
     pub fn accept(&mut self, device: Id, secret: u128) -> Result<SessionToken, JoinError> {
         let token = self.serials.accept(self.entry(device), device, secret)?;
         self.devices.insert(device, Entry::Accepted(token));
+        self.once.remove(&device);
         Ok(token)
+    }
+
+    /// Wie [`Self::accept`], aber nur bis [`Self::forget_once`].
+    pub fn accept_once(&mut self, device: Id, secret: u128) -> Result<SessionToken, JoinError> {
+        let token = self.accept(device, secret)?;
+        self.once.insert(device);
+        Ok(token)
+    }
+
+    /// Ist das Gerät angenommen und kommt auch beim nächsten Ausfall ohne neue Anfrage
+    /// herein?
+    pub fn is_remembered(&self, device: Id) -> bool {
+        self.state(device) == Some(JoinState::Accepted) && !self.once.contains(&device)
+    }
+
+    /// Ein neuer Ausfall beginnt: Wer nur für den letzten angenommen war, muss neu
+    /// anfragen. Alle anderen Entscheidungen bleiben.
+    pub fn forget_once(&mut self) {
+        for device in std::mem::take(&mut self.once) {
+            if self.state(device) == Some(JoinState::Accepted) {
+                self.devices.remove(&device);
+            }
+        }
     }
 
     /// Lehnt eine Anfrage ab oder nimmt eine Annahme zurück. Das Token des
@@ -305,6 +350,8 @@ mod proofs {
             2 => reject(entry).ok().or(stored),
             3 => Some(Entry::Blocked),
             4 if entry == Some(Entry::Blocked) => None,
+            // `forget_once`
+            6 if matches!(entry, Some(Entry::Accepted(_))) => None,
             5 => {
                 serials.revoke_all();
                 stored
@@ -406,6 +453,71 @@ mod tests {
 
         let received = SessionToken::from_parts(token.device(), token.serial(), token.secret());
         assert!(registry.allows_data(A, &received));
+    }
+
+    #[test]
+    fn next_outage_only_knows_remembered_devices() {
+        let (mut registry, remembered) = accepted(A);
+        registry.request(B).unwrap();
+        let once = registry.accept_once(B, SECRET).unwrap();
+        assert!(registry.allows_data(B, &once));
+        assert!(registry.is_remembered(A) && !registry.is_remembered(B));
+
+        registry.forget_once();
+        assert!(registry.allows_data(A, &remembered));
+        assert!(!registry.allows_data(B, &once));
+        assert_eq!(registry.state(B), None);
+
+        // Die neue Entscheidung zählt, nicht die alte.
+        registry.request(B).unwrap();
+        let token = registry.accept(B, SECRET).unwrap();
+        registry.forget_once();
+        assert!(registry.allows_data(B, &token) && registry.is_remembered(B));
+        registry.kick_all();
+        assert!(!registry.is_remembered(A) && !registry.is_remembered(B));
+    }
+
+    #[test]
+    fn forgetting_keeps_refusals_blocks_and_open_requests() {
+        for (change, expected) in [
+            (
+                JoinRegistry::reject as fn(&mut JoinRegistry, Id) -> _,
+                JoinState::Rejected,
+            ),
+            (
+                |registry, device| {
+                    registry.block(device);
+                    Ok(())
+                },
+                JoinState::Blocked,
+            ),
+            (
+                |registry, device| {
+                    registry.reject(device)?;
+                    registry.request(device).map(drop)
+                },
+                JoinState::Requested,
+            ),
+        ] {
+            let mut registry = JoinRegistry::new();
+            registry.request(A).unwrap();
+            registry.accept_once(A, SECRET).unwrap();
+            change(&mut registry, A).unwrap();
+            registry.forget_once();
+            assert_eq!(registry.state(A), Some(expected));
+        }
+    }
+
+    #[test]
+    fn browser_is_forgotten_after_14_days_without_a_visit() {
+        let days = |days: u64| WallTime::from_unix_millis(days * 24 * 60 * 60 * 1000);
+        assert!(!is_browser_forgotten(days(20), days(20)));
+        assert!(!is_browser_forgotten(days(20), days(34)));
+        let later = WallTime::from_unix_millis(days(34).as_unix_millis() + 1);
+        assert!(is_browser_forgotten(days(20), later));
+        // Eine Uhr, die einmal weit vorging, merkt niemanden für immer.
+        assert!(!is_browser_forgotten(days(34), days(20)));
+        assert!(is_browser_forgotten(later, days(20)));
     }
 
     #[test]
