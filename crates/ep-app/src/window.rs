@@ -417,10 +417,10 @@ async fn decide_browser(
     app: AppHandle,
     data: State<'_, Data>,
     browser: String,
-    let_in: bool,
+    decision: DeviceDecision,
 ) -> Reply<()> {
     let backend = data.backend(&app).await?;
-    text(backend.decide_browser(read_id(&browser)?, let_in).await)
+    text(backend.decide_browser(read_id(&browser)?, decision).await)
 }
 
 #[tauri::command]

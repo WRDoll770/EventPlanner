@@ -67,7 +67,9 @@ pub use gdtf::{GdtfDetails, GdtfDetailsTooLong, GdtfFile, GdtfFixture, GdtfMode}
 pub use handover::hand_over;
 pub use history::{FieldState, History, ObjectState};
 pub use id::{Id, ParseIdError};
-pub use join::{JoinError, JoinRegistry, JoinState, SessionToken};
+pub use join::{
+    BROWSER_REMEMBERED_FOR, JoinError, JoinRegistry, JoinState, SessionToken, is_browser_forgotten,
+};
 pub use login_throttle::{LoginThrottle, MustWait, Throttle};
 pub use main_servers::{
     CheckNumber, ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected,

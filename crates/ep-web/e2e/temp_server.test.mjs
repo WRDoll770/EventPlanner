@@ -50,7 +50,7 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       waiting.forEach((go) => go());
       waiting = [];
     };
-    const decided = { accept: "accepted", reject: "rejected", block: "blocked", unblock: "rejected" };
+    const decided = { accept: "accepted", accept_once: "accepted_once", reject: "rejected", block: "blocked", unblock: "rejected" };
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
@@ -78,8 +78,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
         change({ devices: now.devices.map((one) => (one.id === device ? { ...one, state: decided[decision] } : one)) });
         return null;
       },
-      decide_browser: async ({ browser, letIn }) => {
-        change({ browsers: now.browsers.map((one) => (one.id === browser ? { ...one, state: letIn ? "accepted" : "rejected" } : one)) });
+      decide_browser: async ({ browser, decision }) => {
+        change({ browsers: now.browsers.map((one) => (one.id === browser ? { ...one, state: decided[decision] } : one)) });
         return null;
       },
       kick_all_devices: async () => {
@@ -219,7 +219,7 @@ scenario("Am PC Geräte hereinlassen, sperren und rauswerfen, auch ohne Admin-Re
   await assertFitsPhone(page);
 
   await button(page, "Hereinlassen: Alex").click();
-  await row(page, "Alex").getByText("Darf herein").waitFor();
+  await row(page, "Alex").getByText("Darf herein, auch beim nächsten Mal").waitFor();
   // Der Tastaturfokus bleibt beim Gerät, auch wenn die Zeile nach unten wandert.
   await page.locator(".person:focus", { hasText: "Alex" }).waitFor();
   assert.deepEqual(await page.locator(".person h3").allTextContents(), ["Zoe", "Alex"]);
@@ -498,8 +498,13 @@ scenario("Am PC stehen Adresse und QR-Code, und Browser zeigen ihren Code", asyn
   // Ein neues Fenster wäre schon ein neuer Browser. Sperren hülfe nicht.
   assert.equal(await button(page, "Sperren: Handy von Zoe").count(), 0);
   await assertFitsPhone(page);
+  // Gemerkt wird, wenn die Person den Haken nicht wegnimmt.
+  const remember = row(page, "Handy von Zoe").getByRole("checkbox", { name: "Beim nächsten Mal ohne Anfrage hereinlassen: Handy von Zoe" });
+  assert.equal(await remember.isChecked(), true);
+  await remember.click();
   await button(page, "Hereinlassen: Handy von Zoe").click();
-  await row(page, "Handy von Zoe").getByText("Darf herein").waitFor();
+  await row(page, "Handy von Zoe").getByText("Darf dieses Mal herein").waitFor();
+  assert.equal(await remember.count(), 0);
   await button(page, "Rauswerfen: Handy von Zoe").click();
   await row(page, "Handy von Zoe").getByText("Abgelehnt").waitFor();
   await button(page, "Alle rauswerfen").click();

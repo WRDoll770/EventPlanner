@@ -14,7 +14,8 @@ use crate::{dialog::DialogFrame, session::use_session, state::app_state};
 const fn state_text(state: LocalDeviceState) -> &'static str {
     match state {
         LocalDeviceState::Requested => "Möchte herein",
-        LocalDeviceState::Accepted => "Darf herein",
+        LocalDeviceState::Accepted => "Darf herein, auch beim nächsten Mal",
+        LocalDeviceState::AcceptedOnce => "Darf dieses Mal herein",
         LocalDeviceState::Rejected => "Abgelehnt, darf noch einmal anfragen",
         LocalDeviceState::Blocked => "Gesperrt, kann nicht mehr anfragen",
     }
@@ -68,7 +69,7 @@ impl Guest {
 
     async fn decide(self, decision: DeviceDecision) -> Result<(), StoreError> {
         if self.code.is_some() {
-            app::decide_browser(&self.id, decision == DeviceDecision::Accept).await
+            app::decide_browser(&self.id, decision).await
         } else {
             app::decide_device(&self.id, decision).await
         }
@@ -86,14 +87,16 @@ const fn decisions(
             (DeviceDecision::Accept, "Hereinlassen"),
             (DeviceDecision::Reject, "Ablehnen"),
         ],
-        LocalDeviceState::Accepted if is_browser => &[(DeviceDecision::Reject, "Rauswerfen")],
+        LocalDeviceState::Accepted | LocalDeviceState::AcceptedOnce if is_browser => {
+            &[(DeviceDecision::Reject, "Rauswerfen")]
+        }
         _ if is_browser => &[],
         LocalDeviceState::Requested => &[
             (DeviceDecision::Accept, "Hereinlassen"),
             (DeviceDecision::Reject, "Ablehnen"),
             (DeviceDecision::Block, "Sperren"),
         ],
-        LocalDeviceState::Accepted => &[
+        LocalDeviceState::Accepted | LocalDeviceState::AcceptedOnce => &[
             (DeviceDecision::Reject, "Rauswerfen"),
             (DeviceDecision::Block, "Sperren"),
         ],
@@ -127,7 +130,12 @@ pub fn Devices() -> impl IntoView {
     });
     let has_accepted = Memo::new(move |_| {
         let temp_server = session.temp_server.read();
-        Guest::all(&temp_server).any(|device| device.state == LocalDeviceState::Accepted)
+        Guest::all(&temp_server).any(|device| {
+            matches!(
+                device.state,
+                LocalDeviceState::Accepted | LocalDeviceState::AcceptedOnce
+            )
+        })
     });
     view! {
         <section class="devices">
@@ -145,8 +153,8 @@ pub fn Devices() -> impl IntoView {
                         "Dieser PC ist gerade der temporäre Server. Wer hier sitzt, entscheidet, \
                          welche Geräte herein dürfen. Rechte in Projekten ändern sich dadurch nicht."
                     } else {
-                        "Dieser PC ist gerade nicht der temporäre Server. Deine Entscheidungen \
-                         gelten beim nächsten Mal weiter."
+                        "Dieser PC ist gerade nicht der temporäre Server. Gemerkte Geräte kommen \
+                         beim nächsten Mal ohne Anfrage herein, gesperrte nicht."
                     }
                 }}
             </p>
@@ -171,6 +179,7 @@ fn DeviceRow(id: String) -> impl IntoView {
     let session = use_session();
     let row = NodeRef::<html::Li>::new();
     let sending = RwSignal::new(false);
+    let remembers = RwSignal::new(true);
     let device = Memo::new(move |_| {
         let temp_server = session.temp_server.read();
         Guest::all(&temp_server).find(|device| device.id == id)
@@ -192,6 +201,10 @@ fn DeviceRow(id: String) -> impl IntoView {
     let decide = move |decision| {
         let Some(device) = device.get_untracked().filter(|_| !sending.get_untracked()) else {
             return;
+        };
+        let decision = match decision {
+            DeviceDecision::Accept if !remembers.get_untracked() => DeviceDecision::AcceptOnce,
+            other => other,
         };
         sending.set(true);
         has_decided.set_value(true);
@@ -246,7 +259,37 @@ fn DeviceRow(id: String) -> impl IntoView {
                         })
                 }}
             </div>
+            {move || {
+                device
+                    .get()
+                    .filter(|device| device.state == LocalDeviceState::Requested)
+                    .map(|device| view! { <RememberSwitch device remembers /> })
+            }}
         </li>
+    }
+}
+
+/// Gilt nur für das Hereinlassen. Ablehnen merkt sich der PC nie.
+#[component]
+fn RememberSwitch(device: Guest, remembers: RwSignal<bool>) -> impl IntoView {
+    const LABEL: &str = "Beim nächsten Mal ohne Anfrage hereinlassen";
+    let limit = if device.code.is_some() {
+        "Gilt, bis du den Browser rauswirfst oder er 14 Tage nicht da war"
+    } else {
+        "Gilt, bis du das Gerät rauswirfst"
+    };
+    view! {
+        <label class="check">
+            <input
+                type="checkbox"
+                bind:checked=remembers
+                aria-label=format!("{LABEL}: {}", device.name)
+            />
+            <span class="row-text">
+                <b>{LABEL}</b>
+                <span>{limit}</span>
+            </span>
+        </label>
     }
 }
 
@@ -279,7 +322,7 @@ fn KickDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
         <DialogFrame title="Alle Geräte rauswerfen?" on_close>
             <p>
                 "Alle Verbindungen zu diesem PC enden sofort, auch die von Browsern. Wer wieder herein will, muss neu "
-                "anfragen. Was hier gerade mit „Kurz teilen“ läuft, wird beendet, auch deins. Niemand verliert dabei Änderungen, und Sperren bleiben."
+                "anfragen, auch gemerkte Geräte. Was hier gerade mit „Kurz teilen“ läuft, wird beendet, auch deins. Niemand verliert dabei Änderungen, und Sperren bleiben."
             </p>
             <p role="alert" class="problem">{problem}</p>
             <div class="actions">

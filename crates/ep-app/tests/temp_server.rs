@@ -840,11 +840,69 @@ impl App {
 
     /// Entscheidet über den Browser, der diesen Code zeigt.
     async fn decide_browser(&self, code: &str, let_in: bool) {
+        self.answer_browser(
+            code,
+            if let_in {
+                DeviceDecision::AcceptOnce
+            } else {
+                DeviceDecision::Reject
+            },
+        )
+        .await;
+    }
+
+    async fn answer_browser(&self, code: &str, decision: DeviceDecision) {
         let browsers = self.website().await.browsers;
         let browser = browsers.iter().find(|browser| browser.code == code);
         let id = browser.unwrap().id.parse().unwrap();
-        self.backend.decide_browser(id, let_in).await.unwrap();
+        self.backend.decide_browser(id, decision).await.unwrap();
     }
+}
+
+/// Wer gemerkt ist, kommt beim nächsten Ausfall ohne neue Anfrage herein, auch wenn die
+/// App am PC dazwischen neu gestartet ist. Alle anderen fragen neu an.
+#[tokio::test]
+async fn next_outage_lets_only_remembered_guests_in_without_asking() {
+    let mut team = Team::new(TIMES).await;
+    let main_server = team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+    team.pc.accept(&team.alex).await;
+    team.pc.until_requested(&team.zoe).await;
+    let zoe = team.pc.device_of(&team.zoe).await.unwrap().0;
+    let once = DeviceDecision::AcceptOnce;
+    team.pc.backend.decide_device(zoe, once).await.unwrap();
+    team.zoe.until_status(TempServerState::Connected).await;
+    let address = team.pc.website_address().await;
+    let mut tablet = Visitor::new(&address);
+    let code = tablet.ask("Tablet").await;
+    team.pc.answer_browser(&code, DeviceDecision::Accept).await;
+    tablet.until_shown("Gala").await;
+    let mut phone = Visitor::new(&address);
+    let code = phone.ask("Handy").await;
+    team.pc.answer_browser(&code, once).await;
+    phone.until_shown("Gala").await;
+
+    team.return_server(&main_server).await;
+    for app in [&team.pc, &team.alex, &team.zoe] {
+        app.until_status(TempServerState::Unused).await;
+        app.until_online().await;
+    }
+    team.pc = team.pc.restart().await;
+    team.pc.until_online().await;
+    team.lose_server().await;
+    team.pc.until_status(TempServerState::Hosting).await;
+
+    team.alex.until_status(TempServerState::Connected).await;
+    team.pc.until_requested(&team.zoe).await;
+    // Der Port kann ein anderer sein, das Cookie gilt trotzdem.
+    let address = team.pc.website_address().await;
+    tablet.address.clone_from(&address);
+    phone.address = address;
+    tablet.until_shown("Gala").await;
+    assert_eq!(phone.look(0).await.state, LanState::New);
+    let browsers = team.pc.website().await.browsers;
+    assert_eq!(browsers.len(), 1);
+    assert_eq!(browsers[0].name, "Tablet");
 }
 
 #[tokio::test]
