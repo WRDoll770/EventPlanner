@@ -19,6 +19,7 @@ client = [
     "dep:ep-store",
     "dep:futures-util",
     "dep:getrandom",
+    "dep:hpke",
     "dep:rustls",
     "dep:rustls-native-certs",
     "dep:tokio",
@@ -41,6 +42,9 @@ sha2 = "0.11.3"
 blake3 = { version = "1.8.9", optional = true }
 ep-store = { path = "../ep-store", optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"], optional = true }
+# Verschließt Direktnachrichten für den Weg über den temporären Server (RFC 9180).
+# Steckt über `age` schon im Server.
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "chacha", "getrandom", "x25519"], optional = true }
 getrandom = { version = "0.4.4", optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8.2", optional = true }

@@ -17,14 +17,33 @@ use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 /// - 5: Chat der Projekte. Ältere übergehen die Nachrichten daraus, darum schadet es
 ///   nicht, sie ihnen trotzdem zu schicken.
 /// - 6: Material und Wiki. Auch das übergehen ältere.
-pub const VERSIONS: &[u32] = &[1, 2, 3, 4, CHAT_VERSION, MATERIAL_AND_WIKI_VERSION];
+/// - 7: verschlossene Direktnachrichten. Die Nachrichten dazu gehen nur an Gegenüber, die
+///   sie kennen.
+pub const VERSIONS: &[u32] = &[
+    1,
+    2,
+    3,
+    4,
+    CHAT_VERSION,
+    MATERIAL_AND_WIKI_VERSION,
+    DIRECT_MESSAGES_VERSION,
+];
 /// Ab dieser Version gibt der PC auch den Chat der Projekte weiter.
 pub const CHAT_VERSION: u32 = 5;
 /// Ab dieser Version gibt der PC auch Material und Wiki weiter.
 pub const MATERIAL_AND_WIKI_VERSION: u32 = 6;
+/// Ab dieser Version gibt der PC auch verschlossene Direktnachrichten weiter.
+pub const DIRECT_MESSAGES_VERSION: u32 = 7;
 /// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
 /// das Gerät dafür nur diese Versionen.
-pub const SHARE_VERSIONS: &[u32] = &[2, 3, 4, CHAT_VERSION, MATERIAL_AND_WIKI_VERSION];
+pub const SHARE_VERSIONS: &[u32] = &[
+    2,
+    3,
+    4,
+    CHAT_VERSION,
+    MATERIAL_AND_WIKI_VERSION,
+    DIRECT_MESSAGES_VERSION,
+];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
 /// temporären Servers, davon passen einige Tausend hinein.

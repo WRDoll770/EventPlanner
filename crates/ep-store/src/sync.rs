@@ -787,6 +787,7 @@ impl Store {
         for sql in [
             "DELETE FROM main_server",
             "DELETE FROM device_pass",
+            "DELETE FROM message_key_list",
             "DELETE FROM server_lists",
         ] {
             sqlx::query(sql).execute(&mut *write).await?;

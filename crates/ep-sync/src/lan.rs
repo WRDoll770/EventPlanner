@@ -27,8 +27,67 @@ pub enum GuestMessage {
     Confirmed(Vec<Receipt>),
     /// Erst, wenn der PC selbst eine [`PcMessage::Bridge`] geschickt hat.
     Bridge(BridgeReport),
+    /// Eigene Direktnachrichten, verschlossen. Wie alles zu Umschlägen erst ab
+    /// [`crate::join::DIRECT_MESSAGES_VERSION`].
+    Sealed(Vec<Sealed>),
+    /// Diese Umschläge sind angekommen.
+    Received(Vec<EnvelopeId>),
     /// Lebenszeichen.
     Ping,
+}
+
+/// Eine Direktnachricht oder ihre Löschung. Welches von beidem, sieht der PC nicht.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sealed {
+    #[serde(with = "id_text")]
+    pub change: Id,
+    /// Das Konto, an das sie geht.
+    #[serde(with = "id_text")]
+    pub to: Id,
+    pub parts: Vec<SealedPart>,
+}
+
+/// Der Umschlag für ein Gerät.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedPart {
+    #[serde(with = "id_text")]
+    pub device: Id,
+    #[serde(with = "bytes_text")]
+    pub content: Vec<u8>,
+}
+
+/// Ein Umschlag auf dem Weg zu seinem Gerät. Den Absender hat der PC eingetragen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub id: EnvelopeId,
+    #[serde(with = "id_text")]
+    pub from: Id,
+    #[serde(with = "id_text")]
+    pub to: Id,
+    #[serde(with = "bytes_text")]
+    pub content: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvelopeId {
+    #[serde(with = "id_text")]
+    pub change: Id,
+    #[serde(with = "id_text")]
+    pub from_device: Id,
+}
+
+mod bytes_text {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::hex::Hex;
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        Hex(bytes).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(source: D) -> Result<Vec<u8>, D::Error> {
+        Hex::<Vec<u8>>::deserialize(source).map(|bytes| bytes.0)
+    }
 }
 
 /// Was ein Gerät dem PC über die Brücke meldet.
@@ -132,8 +191,10 @@ pub enum PcMessage {
     Known(u64),
     /// Änderungen, die dem Gerät fehlen können. Geprüft hat sie der PC.
     Changes(Vec<SignedEntry>),
-    /// Antwort auf [`GuestMessage::Own`], mit den Kennungen der Änderungen.
+    /// Antwort auf [`GuestMessage::Own`] und [`GuestMessage::Sealed`], mit den Kennungen
+    /// der Änderungen.
     Answers(Vec<(Id, Taken)>),
+    Envelopes(Vec<Envelope>),
     Bridge(BridgeOrder),
     Ping,
 }
@@ -146,8 +207,8 @@ pub enum Taken {
     Saved,
     /// Laut Ausweis fehlt der Person dafür das Recht.
     MissingPermission,
-    /// Das Projekt gibt es hier nicht, oder es geht um eine Datei oder eine
-    /// Direktnachricht.
+    /// Das Projekt gibt es hier nicht, es geht um eine Datei oder eine offene
+    /// Direktnachricht, oder es warten schon zu viele Umschläge.
     NotShared,
     /// Im Chat lässt sich nur Neues schreiben oder etwas Eigenes löschen.
     NotAllowed,
@@ -165,6 +226,8 @@ enum GuestText {
     Own { entries: Vec<wire::SignedEntry> },
     Confirmed { receipts: Vec<wire::Receipt> },
     Bridge { report: BridgeReport },
+    Sealed { messages: Vec<Sealed> },
+    Received { envelopes: Vec<EnvelopeId> },
     Ping,
 }
 
@@ -174,6 +237,7 @@ enum PcText {
     Known { number: u64 },
     Changes { entries: Vec<wire::SignedEntry> },
     Answers { answers: Vec<AnswerText> },
+    Envelopes { envelopes: Vec<Envelope> },
     Bridge { order: BridgeOrder },
     Ping,
 }
@@ -197,6 +261,12 @@ impl GuestMessage {
             Self::Bridge(report) => GuestText::Bridge {
                 report: report.clone(),
             },
+            Self::Sealed(messages) => GuestText::Sealed {
+                messages: messages.clone(),
+            },
+            Self::Received(envelopes) => GuestText::Received {
+                envelopes: envelopes.clone(),
+            },
             Self::Ping => GuestText::Ping,
         })
     }
@@ -209,6 +279,8 @@ impl GuestMessage {
                 Self::Confirmed(receipts.into_iter().map(Into::into).collect())
             }
             GuestText::Bridge { report } => Self::Bridge(report),
+            GuestText::Sealed { messages } => Self::Sealed(messages),
+            GuestText::Received { envelopes } => Self::Received(envelopes),
             GuestText::Ping => Self::Ping,
         })
     }
@@ -233,6 +305,9 @@ impl PcMessage {
             Self::Bridge(order) => PcText::Bridge {
                 order: order.clone(),
             },
+            Self::Envelopes(envelopes) => PcText::Envelopes {
+                envelopes: envelopes.clone(),
+            },
             Self::Ping => PcText::Ping,
         })
     }
@@ -250,6 +325,7 @@ impl PcMessage {
                     .collect(),
             ),
             PcText::Bridge { order } => Self::Bridge(order),
+            PcText::Envelopes { envelopes } => Self::Envelopes(envelopes),
             PcText::Ping => Self::Ping,
         })
     }

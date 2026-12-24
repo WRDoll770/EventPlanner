@@ -13,7 +13,10 @@ use ep_core::{
     SwitchTimes,
 };
 use ep_store::{ContentHash, Snapshot};
-use ep_sync::client::{Link, Problem, Status, device_key};
+use ep_sync::{
+    KeyRequest, SealingKey, SecretKey, SignedKeyList,
+    client::{Link, Problem, Status, device_key},
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -780,6 +783,41 @@ async fn standing_in_survives_a_restart_of_the_second_server() {
     pair.same().await;
     let state = pair.first.store.snapshot().await.unwrap();
     assert_eq!(title(&state, case(1)), "vor dem Neustart");
+}
+
+/// Trägt für Kim den Schlüssel des Geräts `number` ein und liefert alle Geräte, die in
+/// der Liste stehen.
+async fn listed_devices(pair: &Pair, server: &Server, number: u8) -> Vec<Id> {
+    let key = device_key(&server.store).await.unwrap().public();
+    let device = SecretKey::from_bytes(&[number; 32]);
+    let request = KeyRequest::new(&device, SealingKey([number; 32]), key, KIM, None);
+    let path = "/api/message-keys";
+    let (status, body) = pair.as_admin(server, "POST", path, json!(request)).await;
+    assert_eq!(status, 200, "{body}");
+    let signed: SignedKeyList = serde_json::from_value(body).unwrap();
+    let list = signed.open_from(&[key]).unwrap();
+    let mut devices: Vec<_> = list.devices.iter().map(|one| one.key.id()).collect();
+    devices.sort_unstable();
+    devices
+}
+
+/// Server 2 verteilt die Schlüssel für Direktnachrichten weiter, nimmt aber keine neuen an.
+/// Die gingen bei der Rückkehr von Server 1 verloren.
+#[tokio::test]
+async fn second_server_hands_out_message_keys_but_takes_no_new_ones() {
+    let mut pair = Pair::new().await;
+    let id = |number| SecretKey::from_bytes(&[number; 32]).public().id();
+    assert_eq!(listed_devices(&pair, &pair.first, 1).await, [id(1)]);
+    pair.same().await;
+    pair.first.stop().await;
+    pair.stands_in().await;
+    assert_eq!(listed_devices(&pair, &pair.second, 2).await, [id(1)]);
+
+    pair.restart_first().await;
+    pair.is_handed_back().await;
+    let mut both = [id(1), id(2)];
+    both.sort_unstable();
+    assert_eq!(listed_devices(&pair, &pair.first, 2).await, both);
 }
 
 /// Solange beide weg sind, bleibt alles auf dem Gerät.

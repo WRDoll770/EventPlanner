@@ -239,8 +239,8 @@ Entschieden am 22.12.2026:
 - Eine Nachricht ist ein eigenes Objekt im Verlauf mit einem einzigen Feld. Darin stehen Ziel (Projekt oder Person), Angaben zu angehängten Dateien und Text zusammen, damit nie nur ein Teil ankommt. So nutzt der Chat denselben Abgleich wie alles andere, auch ohne Netz.
 - Eine Nachricht lässt sich nicht ändern, nur löschen: die eigene immer, im Chat eines Projekts auch durch Admins. Wiederherstellen geht nicht. Deshalb gibt es im Chat keine Konflikte. Der Text einer gelöschten Nachricht bleibt im Verlauf gespeichert.
 - Lesen und Schreiben sind getrennte Rechte, für den Chat der Projekte und für Direktnachrichten je eigene, siehe [Rechte](#rechte). Löschen zählt als Schreiben.
-- Ohne Hauptserver geht der Chat der Projekte über den temporären Server, aber nur in den dafür festgelegten Projekten und ohne Dateien. Direktnachrichten warten auf dem Gerät, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#chat-der-projekte).
-- Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Sie sind nicht Ende zu Ende verschlüsselt.
+- Ohne Hauptserver geht der Chat der Projekte über den temporären Server, aber nur in den dafür festgelegten Projekten und ohne Dateien. Direktnachrichten verschließt die App für jedes Gerät einzeln, der temporäre Server kann sie nicht lesen, siehe [TEMPORAERER-SERVER.md](TEMPORAERER-SERVER.md#direktnachrichten-über-den-pc).
+- Direktnachrichten schickt der Server nur an die beiden, siehe [ABGLEICH.md](ABGLEICH.md#direktnachrichten). Wer den Server betreibt, kommt trotzdem an die gespeicherten Daten. Dort sind sie nicht Ende zu Ende verschlüsselt.
 - Gelöschte und gesperrte Personen stehen nicht zur Auswahl. Eine Nachricht, die ohne Netz an ein inzwischen gelöschtes Konto entstand, lehnt der Server ab. Sie bleibt mit dem Grund beim Verfasser stehen. Wer gesperrt ist, liest nach dem Entsperren, was in der Zwischenzeit ankam.
 - Was gelesen und was stumm ist, merkt sich jeder Browser je Konto und gleicht es über den Server mit den anderen Geräten dieses Kontos ab. Gelesenes bleibt gelesen, bei „stumm“ gilt die letzte Umstellung. Das steht nicht im Verlauf, weil den auch andere bekommen. Andere Personen erfahren es nie, auch Admins nicht. Wer den Server betreibt, käme an die gespeicherten Daten.
 - Ein neues Gerät fragt erst den Server, was schon gelesen ist. Nur auf dem ersten Gerät einer Person zählt alles Bisherige als gelesen.
@@ -320,7 +320,7 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 
 ## Getroffene Entscheidungen
 
-- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, der Projekt-Chat ohne Dateien, Material und Wiki. Es folgen Dateien im Projekt (#481), Dateien im Projekt-Chat (#482) und zuletzt Direktnachrichten, verschlüsselt, damit der PC sie nicht lesen kann (#483). Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
+- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, der Projekt-Chat ohne Dateien, Material, Wiki und Direktnachrichten ohne Dateien, verschlüsselt, damit der PC sie nicht lesen kann. Es folgen Dateien im Projekt (#481) und Dateien im Projekt-Chat (#482). Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
 - **E2 (21.12.2026):** Der festgelegte PC übernimmt nach 30 Sekunden ohne Hauptserver von selbst.
 - **E3 (21.12.2026):** Ein Gerät bleibt ohne Hauptserver 14 Tage angemeldet.
 - **E4 (21.12.2026):** Widersprechen sich zwei Admins, werden alle Berechtigten gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt.

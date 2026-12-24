@@ -25,11 +25,16 @@ use tokio::{
     time::{MissedTickBehavior, interval, timeout},
 };
 
-use super::connection::{SEND_TIMEOUT, SILENCE_TIMEOUT};
+use super::{
+    connection::{SEND_TIMEOUT, SILENCE_TIMEOUT},
+    direct::{Direct, Outgoing},
+};
 use crate::{
     BadSignature, EntryDigest, KnownServers, PublicKey, Receipt, SecretKey, SignedEntry, Standing,
     Unreadable, frame,
-    lan::{BridgeOrder, BridgeReport, GuestMessage, PcMessage, Taken},
+    lan::{
+        BridgeOrder, BridgeReport, EnvelopeId, GuestMessage, PcMessage, Sealed, SealedPart, Taken,
+    },
     limits,
 };
 
@@ -46,6 +51,8 @@ pub struct Lan {
     /// Der PC aus dem eigenen Ausweis. Was abgeglichen wird, sagt
     /// [`TempServerPc::place_of`].
     pub pc: TempServerPc,
+    /// Fehlt, wenn die andere Seite keine Umschläge kennt.
+    pub direct: Option<Direct>,
 }
 
 /// Was das Gerät über den PC weiß.
@@ -96,6 +103,7 @@ impl Lan {
     /// laufen dann nicht über ihn, nur noch die Nachrichten zur Brücke.
     pub fn without_projects(mut self) -> Self {
         self.pc.projects.clear();
+        self.direct = None;
         self
     }
 
@@ -132,6 +140,13 @@ impl Lan {
                     GuestMessage::Confirmed(receipts) => {
                         self.take_confirmed(receipts, revision).await?;
                     }
+                    GuestMessage::Sealed(messages) => {
+                        let given = self.take_sealed(messages, pass).await?;
+                        answers.send(given).await.map_err(|_| LanEnded::Lost)?;
+                    }
+                    GuestMessage::Received(envelopes) => {
+                        self.empty_envelopes(guest.id(), &envelopes).await?;
+                    }
                     GuestMessage::Bridge(report) => {
                         let _ = talk.incoming.send(report).await;
                     }
@@ -158,6 +173,8 @@ impl Lan {
         talk: GuestTalk,
     ) -> LanEnded {
         let (known, pc_known) = oneshot::channel();
+        // Ohne Grenze, denn das Lesen darf hier nie auf das Senden warten.
+        let (received, waiting) = mpsc::unbounded_channel();
         let (mut reader, mut writer) = split(Box::pin(stream));
         let receiving = async {
             let mut known = Some(known);
@@ -175,6 +192,13 @@ impl Lan {
                     PcMessage::Answers(answers) => {
                         status.send_modify(|status| status.answers.extend(answers));
                     }
+                    PcMessage::Envelopes(envelopes) => {
+                        let opened = self.open(envelopes).await?;
+                        if opened.has_new {
+                            status.send_modify(|status| status.revision += 1);
+                        }
+                        let _ = received.send(opened.done);
+                    }
                     PcMessage::Bridge(order) => {
                         let _ = talk.incoming.send(order).await;
                     }
@@ -182,7 +206,7 @@ impl Lan {
                 }
             }
         };
-        let sending = self.push(&mut writer, account, pc_known, talk.outgoing);
+        let sending = self.push(&mut writer, account, pc_known, waiting, talk.outgoing);
         end_of(receiving, sending).await
     }
 
@@ -308,8 +332,15 @@ impl Lan {
         send(writer, &PcMessage::Known(number).to_json()).await?;
         news.wait_for_peer().await?;
         let mut ping = ping();
+        let mut last_envelope = 0;
         loop {
             saved.borrow_and_update();
+            while let Some(envelopes) = self.next_envelopes(guest, pass, &mut last_envelope).await?
+            {
+                for batch in batches(envelopes, |one| one.content.len() * 2) {
+                    send(writer, &PcMessage::Envelopes(batch).to_json()).await?;
+                }
+            }
             // Vom Gerät selbst stammt nur, was es schon hat. Was die Person nicht lesen
             // darf, bekommt es gar nicht.
             let is_wanted = |change: &ChangeContent, place| {
@@ -345,6 +376,7 @@ impl Lan {
         writer: &mut (impl AsyncWrite + Unpin),
         account: Id,
         pc_known: oneshot::Receiver<u64>,
+        mut received: mpsc::UnboundedReceiver<Vec<EnvelopeId>>,
         mut reports: mpsc::Receiver<BridgeReport>,
     ) -> Result<Infallible, LanEnded> {
         let own_device = self.key.public().id();
@@ -354,6 +386,7 @@ impl Lan {
         send(writer, &GuestMessage::Known(number).to_json()).await?;
         news.wait_for_peer().await?;
         let mut ping = ping();
+        let mut outgoing = Outgoing::default();
         loop {
             saved.borrow_and_update();
             while let Some(receipts) = news.confirmed(self, |_, _| true).await? {
@@ -368,8 +401,16 @@ impl Lan {
             for batch in batches(own, SignedEntry::json_size) {
                 send(writer, &GuestMessage::Own(batch).to_json()).await?;
             }
+            for batch in batches(self.seal_own(&mut outgoing).await?, sealed_size) {
+                send(writer, &GuestMessage::Sealed(batch).to_json()).await?;
+            }
             tokio::select! {
                 changed = saved.changed() => changed.map_err(|_| LanEnded::Lost)?,
+                Some(envelopes) = received.recv() => {
+                    if !envelopes.is_empty() {
+                        send(writer, &GuestMessage::Received(envelopes).to_json()).await?;
+                    }
+                }
                 report = next(&mut reports) => {
                     send(writer, &GuestMessage::Bridge(report).to_json()).await?;
                 }
@@ -535,7 +576,7 @@ pub(super) fn digest_of(change: &ChangeContent) -> [u8; 32] {
     EntryDigest::of(&Entry::Change(change.clone())).to_bytes()
 }
 
-fn into_change(signed: SignedEntry) -> Option<Change> {
+pub(super) fn into_change(signed: SignedEntry) -> Option<Change> {
     match signed.entry {
         Entry::Change(content) => Some(Change {
             content,
@@ -555,7 +596,7 @@ fn as_signed_entry(receipt: Receipt) -> SignedEntry {
 }
 
 /// Teilt in Gruppen, die in eine Nachricht passen.
-fn batches<T>(items: Vec<T>, size_of: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
+pub(super) fn batches<T>(items: Vec<T>, size_of: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
     let mut batches = Vec::new();
     let mut batch = Vec::new();
     let mut size = 0;
@@ -571,6 +612,15 @@ fn batches<T>(items: Vec<T>, size_of: impl Fn(&T) -> usize) -> Vec<Vec<T>> {
         batches.push(batch);
     }
     batches
+}
+
+/// In JSON braucht jedes Byte zwei Zeichen.
+pub(super) fn part_size(part: &SealedPart) -> usize {
+    part.content.len() * 2
+}
+
+fn sealed_size(message: &Sealed) -> usize {
+    message.parts.iter().map(part_size).sum()
 }
 
 fn ping() -> tokio::time::Interval {
