@@ -567,8 +567,20 @@ impl Uploads {
     }
 
     /// Verwirft eine Datei. Was schon beim Server ist, räumt er später selbst weg.
+    ///
+    /// Eine gespeicherte bleibt in der Liste, bis sie auch vom Gerät gelöscht ist. Sonst
+    /// käme sie wieder, wenn jemand die Seite gleich danach neu lädt.
     pub fn remove(self, state: AppState, id: Id) {
-        self.take_out(id);
+        let all = self.all.get_untracked();
+        match all.iter().find(|upload| upload.id == id) {
+            Some(upload) if untrack(|| upload.is_saved()) => {
+                if upload.is_running() {
+                    upload.status.set(Status::Waiting);
+                }
+                self.interrupt(id);
+            }
+            _ => self.take_out(id),
+        }
         spawn_local(self.forget(state, id));
     }
 
@@ -577,7 +589,7 @@ impl Uploads {
         self.all.update(|all| all.retain(|upload| upload.id != id));
     }
 
-    /// Löscht eine Datei, die nicht mehr in der Liste steht, auch vom Gerät.
+    /// Löscht eine Datei vom Gerät. Steht sie noch in der Liste, geht sie auch dort weg.
     async fn forget(self, state: AppState, id: Id) {
         let Ok(store) = self.store() else {
             return; // Dann liegt dort auch nichts.
