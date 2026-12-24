@@ -362,6 +362,9 @@ async fn a_new_file_waits_until_the_pc_has_its_content() {
         let shows = pc.lan.shows_new_content(&guest.pass, file, new).await;
         shows.unwrap()
     };
+    // Erst, wenn Kim den Inhalt nachweislich selbst gebracht hat.
+    assert!(!shows(&alex, new).await);
+    pc.lan.store.remember_brought(KIM, new).await.unwrap();
     assert!(shows(&alex, new).await);
     assert!(!shows(&alex, content(2)).await);
     let stranger = Guest::new(Id::from_u128(0x30), &[], &WRITER).await;
