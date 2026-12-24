@@ -51,10 +51,19 @@ pub struct Envelope {
 
 /// Für den Hauptserver.
 impl Store {
-    /// Trägt den Schlüssel eines Geräts ein.
+    /// So viele Geräte eines Kontos bleiben eingetragen. Ohne Grenze könnte ein einzelnes
+    /// Konto die Liste für alle beliebig lang machen.
+    pub const MAX_MESSAGE_KEYS: i64 = 32;
+
+    /// Trägt den Schlüssel eines Geräts ein. Eingetragen bleiben die zuletzt gesehenen
+    /// Geräte des Kontos. Vorher merkt sich [`Store::remember_app`], dass dieses da war.
+    ///
+    /// Das geschieht nur etwa stündlich. Sind mehr Geräte in Betrieb, als eingetragen
+    /// bleiben, kommt ein verdrängtes deshalb erst danach wieder an die Reihe. Sonst
+    /// verdrängten sie sich bei jeder Nachfrage gegenseitig.
     ///
     /// `false`, wenn das Gerät schon zu einem anderen Konto gehört oder die Sitzung
-    /// vorbei ist.
+    /// vorbei ist. `true` heißt nicht, dass es eingetragen ist.
     pub async fn remember_message_key(&self, key: &MessageKey) -> Result<bool, StoreError> {
         let select = "SELECT account, token_hash, sealing_key FROM message_keys WHERE device = ?";
         let known = sqlx::query(select)
@@ -87,8 +96,32 @@ impl Store {
         .bind(id_blob(key.account))
         .execute(&mut *write)
         .await?;
-        write.commit().await?;
-        Ok(written.rows_affected() > 0)
+        if written.rows_affected() == 0 {
+            return Ok(false);
+        }
+        // Server 2 bekommt `app_devices` nicht. Was dort fehlt, gilt als am längsten nicht
+        // gesehen.
+        sqlx::query(
+            "DELETE FROM message_keys WHERE account = ?1 AND device NOT IN (
+                 SELECT device FROM message_keys LEFT JOIN app_devices ON id = device
+                 WHERE message_keys.account = ?1
+                 ORDER BY last_seen DESC, device LIMIT ?2
+             )",
+        )
+        .bind(id_blob(key.account))
+        .bind(Self::MAX_MESSAGE_KEYS)
+        .execute(&mut *write)
+        .await?;
+        let stays: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM message_keys WHERE device = ?)")
+                .bind(id_blob(key.device))
+                .fetch_one(&mut *write)
+                .await?;
+        // Sonst schriebe ein Gerät, das nicht an der Reihe ist, bei jeder Nachfrage.
+        if stays {
+            write.commit().await?;
+        }
+        Ok(true)
     }
 
     /// Alle eingetragenen Schlüssel, deren Sitzung noch gilt.
@@ -328,6 +361,118 @@ mod tests {
         Store::open(directory.path().join("test.db")).await.unwrap()
     }
 
+    /// Legt Kim und Alex an und meldet jedes Konto mit seiner Sitzung an.
+    async fn sign_in(store: &Store, sessions: &[(Id, TokenHash)]) {
+        for (id, name) in [(KIM, "Kim"), (ALEX, "Alex")] {
+            let name = AccountName::new(name).unwrap();
+            let login = LocalLogin {
+                id,
+                name: name.clone(),
+                password_hash: "Hash".to_owned(),
+                is_temporary: false,
+            };
+            assert!(store.create_local_login(&login).await.unwrap());
+            let login = store.local_login(&name).await.unwrap().unwrap();
+            for (_, session) in sessions.iter().filter(|(account, _)| *account == id) {
+                let started = store.start_session(&login, session, at(0), at(1_000));
+                assert!(started.await.unwrap());
+            }
+        }
+    }
+
+    /// Fragt mit dem Gerät `number` nach, wie es der Server tut.
+    async fn ask(store: &Store, account: Id, number: u128, now: u64) {
+        let device = Id::from_u128(number);
+        let public_key = PublicKey([3; 32]);
+        let seen = store.remember_app(device, public_key, account, at(now));
+        assert!(seen.await.unwrap());
+        let key = MessageKey {
+            device,
+            public_key,
+            account,
+            session: if account == KIM { [1; 32] } else { [2; 32] },
+            sealing_key: [4; 32],
+        };
+        assert!(store.remember_message_key(&key).await.unwrap());
+    }
+
+    async fn listed(store: &Store, account: Id) -> Vec<u128> {
+        let keys = store.message_keys(at(0)).await.unwrap();
+        let own = keys.iter().filter(|key| key.account == account);
+        let mut devices: Vec<_> = own.map(|key| key.device.as_u128()).collect();
+        devices.sort_unstable();
+        devices
+    }
+
+    const HOUR: u64 = 60 * 60 * 1_000;
+
+    #[tokio::test]
+    async fn device_not_seen_for_longest_makes_room() {
+        let directory = TempDir::new().unwrap();
+        let store = store(&directory).await;
+        sign_in(&store, &[(KIM, [1; 32]), (ALEX, [2; 32])]).await;
+        // Kims Gerät ist älter als alle von Alex.
+        ask(&store, KIM, 1_000, 0).await;
+        for number in 1..=32 {
+            ask(&store, ALEX, number, number as u64).await;
+        }
+        assert_eq!(listed(&store, ALEX).await, (1..=32).collect::<Vec<_>>());
+        // Gerät 1 meldet sich noch einmal. Damit war Gerät 2 am längsten nicht da.
+        ask(&store, ALEX, 1, HOUR + 1).await;
+        ask(&store, ALEX, 33, HOUR + 2).await;
+        let without_2: Vec<_> = (1..=33).filter(|number| *number != 2).collect();
+        assert_eq!(listed(&store, ALEX).await, without_2);
+        // Meldet sich das verdrängte wieder, muss das nächste weichen.
+        ask(&store, ALEX, 2, HOUR + 3).await;
+        let without_3: Vec<_> = (1..=33).filter(|number| *number != 3).collect();
+        assert_eq!(listed(&store, ALEX).await, without_3);
+        assert_eq!(listed(&store, KIM).await, [1_000]);
+    }
+
+    #[tokio::test]
+    async fn devices_do_not_push_each_other_out_with_every_request() {
+        let directory = TempDir::new().unwrap();
+        let store = store(&directory).await;
+        sign_in(&store, &[(ALEX, [2; 32])]).await;
+        let mut before = Vec::new();
+        let mut switches = 0;
+        // 33 Geräte fragen zwei Stunden lang alle fünf Minuten nach.
+        for round in 0..24 {
+            for number in 1..=33 {
+                ask(&store, ALEX, number, round * HOUR / 12 + number as u64).await;
+                let now = listed(&store, ALEX).await;
+                if round > 0 && now != before {
+                    switches += 1;
+                }
+                before = now;
+            }
+        }
+        assert_eq!(before.len(), 32);
+        // Höchstens ein Wechsel je Gerät und Stunde, nicht 33 in jeder Runde.
+        assert!((1..=2 * 33).contains(&switches), "{switches}");
+    }
+
+    #[tokio::test]
+    async fn keys_without_a_last_visit_make_room_first() {
+        let directory = TempDir::new().unwrap();
+        let store = store(&directory).await;
+        sign_in(&store, &[(ALEX, [2; 32])]).await;
+        for number in 1..=32 {
+            ask(&store, ALEX, number, number as u64).await;
+        }
+        // So sieht es auf Server 2 aus, der die Besuche nicht mitbekommt.
+        let mut write = store.write().await.unwrap();
+        sqlx::query("DELETE FROM app_devices WHERE id = ?")
+            .bind(id_blob(Id::from_u128(32)))
+            .execute(&mut *write)
+            .await
+            .unwrap();
+        write.commit().await.unwrap();
+        ask(&store, ALEX, 33, 33).await;
+        let expected: Vec<_> = (1..=33).filter(|number| *number != 32).collect();
+        assert_eq!(listed(&store, ALEX).await, expected);
+    }
+
     fn sealed(change: u128, devices: &[Id]) -> SealedMessage {
         SealedMessage {
             change: Id::from_u128(change),
@@ -340,29 +485,8 @@ mod tests {
     async fn keys_live_as_long_as_their_session() {
         let directory = TempDir::new().unwrap();
         let store = store(&directory).await;
-        for (id, name) in [(KIM, "Kim"), (ALEX, "Alex")] {
-            let login = LocalLogin {
-                id,
-                name: AccountName::new(name).unwrap(),
-                password_hash: "Hash".to_owned(),
-                is_temporary: false,
-            };
-            assert!(store.create_local_login(&login).await.unwrap());
-        }
-        let login = store
-            .local_login(&AccountName::new("Alex").unwrap())
-            .await
-            .unwrap()
-            .unwrap();
         let sessions: [TokenHash; 2] = [[1; 32], [2; 32]];
-        for session in &sessions {
-            assert!(
-                store
-                    .start_session(&login, session, at(0), at(1_000))
-                    .await
-                    .unwrap()
-            );
-        }
+        sign_in(&store, &sessions.map(|session| (ALEX, session))).await;
         let key = |session| MessageKey {
             device: LAPTOP,
             public_key: PublicKey([3; 32]),

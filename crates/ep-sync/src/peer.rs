@@ -27,7 +27,7 @@ use crate::{
 /// Unter diesem Pfad nimmt Server 2 die Verbindung an.
 pub const PATH: &str = "/api/peer";
 /// Versionen dieses Protokolls, die das Programm versteht, die neueste zuletzt.
-pub const SUPPORTED_VERSIONS: &[u32] = &[4];
+pub const SUPPORTED_VERSIONS: &[u32] = &[5];
 /// So groß ist ein Stück einer Datei höchstens.
 pub const PART: usize = 256 * 1024;
 

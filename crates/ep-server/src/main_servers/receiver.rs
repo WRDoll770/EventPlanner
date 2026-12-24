@@ -36,7 +36,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
-use super::{UPLOADS, interim::Interim, seal::Opener};
+use super::{UPLOADS, deputy::Deputy, interim::Interim, seal::Opener};
 use crate::{
     auth::{CopyError, random_bytes},
     error::ApiError,
@@ -259,7 +259,7 @@ async fn shake_hands<'a>(
         last: None,
         newest: 0,
         returned: None,
-        is_caught_up: watch::Sender::new(false),
+        stage: watch::Sender::new(Stage::Connecting),
         interim_stored,
         interim_answers: Some(interim_answers),
     };
@@ -355,12 +355,22 @@ struct Session<'a> {
     newest: u64,
     /// An Server 1 zurückgeschickt, aber noch ohne Antwort.
     returned: Option<HashMap<EntryDigest, Entry>>,
-    /// Ist hier alles von Server 1 und bei ihm alles Frühere angekommen? Erst danach
-    /// bekommt er den Zwischenstand, denn der baut darauf auf.
-    is_caught_up: watch::Sender<bool>,
+    stage: watch::Sender<Stage>,
     /// Reicht seine Antworten auf den Zwischenstand weiter.
     interim_stored: mpsc::Sender<(u64, i64)>,
     interim_answers: Option<mpsc::Receiver<(u64, i64)>>,
+}
+
+/// Wie weit eine Verbindung ist.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    /// Server 1 erwartet nur Antworten zu den Serverlisten.
+    Connecting,
+    /// Server 1 überträgt.
+    Transferring,
+    /// Hier ist alles von Server 1 und bei ihm alles Frühere angekommen. Erst jetzt
+    /// bekommt er den Zwischenstand, denn der baut darauf auf.
+    CaughtUp,
 }
 
 /// Was an Server 1 geht.
@@ -416,8 +426,9 @@ impl Session<'_> {
         );
         let mut newest = receiving.newest.subscribe();
         let returning = return_interim(
+            Arc::clone(&self.state.deputy),
             Arc::clone(&receiving),
-            self.is_caught_up.subscribe(),
+            self.stage.subscribe(),
             self.interim_answers
                 .take()
                 .expect("eine Sitzung läuft nur einmal"),
@@ -480,6 +491,7 @@ impl Session<'_> {
                 ) => {
                     let start = self.begin(resumed, data_state).await?;
                     known = Some(start);
+                    self.stage.send_replace(Stage::Transferring);
                     self.return_former(start, answers).await?;
                 }
                 (FirstMessage::Rows { table, rows }, Some(_)) => {
@@ -636,7 +648,7 @@ impl Session<'_> {
             }
         }
         if receipts.is_empty() {
-            self.is_caught_up.send_replace(true);
+            self.stage.send_replace(Stage::CaughtUp);
             return Ok(());
         }
         self.returned = Some(returned);
@@ -753,17 +765,35 @@ fn read_part(
 /// Bringt Server 1, was dieser Server beim Einspringen angenommen hat, und danach
 /// laufend alles Neue.
 async fn return_interim(
+    deputy: Arc<Deputy>,
     receiving: Arc<Receiving>,
-    mut is_caught_up: watch::Receiver<bool>,
+    mut stage: watch::Receiver<Stage>,
     mut stored: mpsc::Receiver<(u64, i64)>,
     answers: mpsc::Sender<Answer>,
 ) -> Result<Infallible, End> {
+    let transferring = stage.wait_for(|stage| *stage >= Stage::Transferring);
+    transferring.await.map_err(|_| End::Gone)?;
+    deputy.decided().await;
     let mut current = receiving.interim.subscribe();
-    let caught_up = is_caught_up.wait_for(|is_caught_up| *is_caught_up);
+    let complete = async || {
+        let message = SecondMessage::InterimComplete;
+        answers.send(message.into()).await.map_err(|_| End::Gone)
+    };
+    let mut is_complete = current.borrow().is_none();
+    if is_complete {
+        // Darauf wartet Server 1 nach einem Neustart. Eine große Kopie soll ihn nicht
+        // aufhalten.
+        complete().await?;
+    }
+    let caught_up = stage.wait_for(|stage| *stage == Stage::CaughtUp);
     caught_up.await.map_err(|_| End::Gone)?;
     loop {
         let interim = current.borrow_and_update().clone();
         let Some(interim) = interim else {
+            if !is_complete {
+                complete().await?;
+                is_complete = true;
+            }
             current.changed().await.map_err(|_| End::Gone)?;
             continue;
         };
@@ -774,6 +804,10 @@ async fn return_interim(
             let batch = match interim.next().await {
                 Ok(Some(batch)) => batch,
                 Ok(None) => {
+                    if !is_complete {
+                        complete().await?;
+                        is_complete = true;
+                    }
                     tokio::select! {
                         // Endet mit dem Zwischenstand.
                         Ok(()) = saved.changed() => {}
