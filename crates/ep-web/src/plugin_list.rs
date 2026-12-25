@@ -11,7 +11,7 @@ use crate::{
     attachment_view::seen,
     browser::{ObjectUrl, blob},
     field_history::OpenHint,
-    files::is_field_at_server,
+    files::can_load_plugin,
     rights::{RightsHint, may},
     route::Route,
     session::{Connection, use_session},
@@ -162,13 +162,14 @@ fn Card(entry: PluginEntry) -> impl IntoView {
     }
 }
 
-/// Ein Bild von der Seite eines Plugins, sobald es zu sehen ist und der Server es hat.
+/// Ein Bild von der Seite eines Plugins, sobald es zu sehen ist und der Server oder der
+/// temporäre Server es hat.
 #[component]
 pub fn Picture(plugin: Id, image: PluginImage, alt: String) -> impl IntoView {
     let session = use_session();
     let frame = NodeRef::<html::Div>::new();
     let is_visible = seen(frame);
-    let is_ready = is_field_at_server(Plugin::object(plugin), PluginField::Images.to_field());
+    let is_ready = can_load_plugin(plugin, PluginField::Images.to_field());
     let address = RwSignal::new(None::<String>);
     // Die Adresse gilt nur, solange es den Wert gibt.
     let loaded = StoredValue::new(None::<Arc<ObjectUrl>>);
@@ -204,7 +205,8 @@ pub fn Picture(plugin: Id, image: PluginImage, alt: String) -> impl IntoView {
         is_broken.set(true);
     };
     let text = move || {
-        if !is_online() {
+        // Am temporären Server fehlen ältere Bilder, auch wenn neue dazukamen.
+        if !is_online() && (!is_ready.get() || is_broken.get()) {
             "Bild nur mit Verbindung zum Server"
         } else if is_broken.get() {
             "Bild lässt sich nicht laden"

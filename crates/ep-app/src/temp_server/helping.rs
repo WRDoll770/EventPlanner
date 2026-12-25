@@ -43,6 +43,8 @@ pub(super) struct Helping {
     pub(super) chats: BTreeSet<Id>,
     /// Gehen gerade auch Material und Wiki über den temporären Server?
     pub(super) has_material_and_wiki: bool,
+    /// Gehen gerade auch GDTF-Ablage und Plugins über den temporären Server?
+    pub(super) has_libraries: bool,
     /// Konten, an die Direktnachrichten gerade über den temporären Server gehen.
     pub(super) direct_messages: BTreeSet<Id>,
 }

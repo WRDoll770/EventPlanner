@@ -18,7 +18,7 @@ use crate::{
     route::Route,
     session::{Session, use_session},
     state::{AppState, app_state, on},
-    transfer::{self, TransferError},
+    transfer::{self, PluginFileError},
 };
 
 /// Ein Bild, das noch auf diesem Gerät liegt.
@@ -111,7 +111,7 @@ pub fn PluginDialog(plugin: Option<Plugin>) -> impl IntoView {
                 |new: &&NewImage| images.contains(&new.image) && !known.contains(&new.image);
             all.iter().filter(is_wanted).cloned().collect()
         });
-        if !to_send.is_empty() && !untrack(|| session.can_upload()) {
+        if !to_send.is_empty() && !untrack(|| takes_images(session)) {
             problem.set(Some(NEEDS_SERVER.to_owned()));
             return;
         }
@@ -258,7 +258,7 @@ pub fn PluginDialog(plugin: Option<Plugin>) -> impl IntoView {
                     </ul>
                     <p class="soft">
                         {move || {
-                            if session.can_upload() {
+                            if takes_images(session) {
                                 "PNG, JPEG oder WebP, bis 5 MB je Bild. Ohne geht es auch."
                             } else {
                                 "Bilder hinzufügen geht nur mit Verbindung zum Server."
@@ -269,7 +269,7 @@ pub fn PluginDialog(plugin: Option<Plugin>) -> impl IntoView {
                         label="Bilder hinzufügen"
                         accept="image/png,image/jpeg,image/webp"
                         is_quiet=true
-                        is_disabled=Signal::derive(move || !session.can_upload())
+                        is_disabled=Signal::derive(move || !takes_images(session))
                         on_files=add_images
                     />
                     <p role="alert" class="problem">
@@ -373,14 +373,19 @@ async fn read_image(data: web_sys::File) -> Result<NewImage, String> {
     })
 }
 
+/// Nimmt der Hauptserver oder der temporäre Server gerade Bilder an?
+fn takes_images(session: Session) -> bool {
+    session.can_upload() || session.sends_plugins_to_pc()
+}
+
 async fn send_images(session: Session, images: &[NewImage]) -> Result<(), String> {
     for NewImage { image, data, .. } in images {
-        let sent = transfer::send_patiently(session, data, image.content, |_| ()).await;
+        let sent = transfer::send_for_plugin(session, data, image.content, |_| ()).await;
         sent.map_err(|error| match error {
-            TransferError::Unreadable => {
+            PluginFileError::Unreadable => {
                 "Ein Bild lässt sich nicht mehr lesen. Bitte wähl es neu aus.".to_owned()
             }
-            TransferError::Api(error) => error.text(),
+            PluginFileError::Other(reason) => reason,
         })?;
     }
     Ok(())

@@ -7,8 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Action, ChangeContent, ChatMessage, FileContent, FileField, Id, LanAccess, ObjectRef, Value,
-    WallTime,
+    Action, ChangeContent, ChatMessage, FileContent, FileField, GdtfFile, Id, LanAccess, ObjectRef,
+    Value, WallTime,
+    plugin::{creates_plugin, is_about_version},
+    plugin_contents,
 };
 
 /// Was seit dem Ausfall mit Dateien und Ordnern geschah. Die Reihenfolge ist egal.
@@ -199,8 +201,8 @@ impl LanFileChanges {
     }
 }
 
-/// Die Inhalte, die mit dieser Änderung in eine Datei eines Projekts oder an eine Nachricht
-/// kommen.
+/// Die Inhalte, die mit dieser Änderung in eine Datei eines Projekts, an eine Nachricht, in
+/// die GDTF-Ablage oder zu einem Plugin kommen.
 ///
 /// Solange kein Hauptserver da ist, bringt sie das Gerät selbst zum temporären Server.
 pub fn contents_to_bring(change: &ChangeContent) -> Vec<FileContent> {
@@ -208,10 +210,15 @@ pub fn contents_to_bring(change: &ChangeContent) -> Vec<FileContent> {
     let attached = message.flat_map(|message| message.attachments);
     let attached = attached.map(|attachment| attachment.content);
     let of_file = FileContent::of_change(change).into_iter();
-    of_file.chain(attached).collect()
+    let of_gdtf = GdtfFile::from_change(change).map(|file| file.content);
+    of_file
+        .chain(attached)
+        .chain(of_gdtf)
+        .chain(plugin_contents(change))
+        .collect()
 }
 
-/// Dateien und Nachrichten, zu denen es unter `changes` einen Inhalt aus `missing` gibt.
+/// Dateien, Nachrichten und Plugins, zu denen es unter `changes` einen Inhalt aus `missing` gibt.
 ///
 /// Solange der Empfänger ihn nicht hat, wartet alles, was zu ihnen gehört. Der Hauptserver
 /// lehnte einen Eintrag ohne Inhalt endgültig ab.
@@ -241,24 +248,58 @@ pub fn deleted_messages<'a>(
         .collect()
 }
 
-/// Dateien, Ordner und Nachrichten, die laut `unconfirmed` auf einem anderen Gerät als `device`
-/// entstanden sind und die der Hauptserver noch nicht kennt.
+/// Dateien, Ordner, Nachrichten und Plugins, die laut `unconfirmed` auf einem anderen Gerät
+/// als `device` entstanden sind und die der Hauptserver noch nicht kennt.
 ///
 /// Was hier danach mit ihnen geschah, wartet auf sie. Käme eine Löschung vor der Datei an,
 /// wüsste der Hauptserver nicht, was sie löscht, und eine neue Fassung hielte er für eine
-/// neue Datei. Dann lehnte er womöglich die Datei selbst ab.
+/// neue Datei. Dann lehnte er womöglich die Datei selbst ab. Eine Version zu einem Plugin,
+/// das er noch nicht kennt, lehnt er immer ab.
 pub fn created_elsewhere<'a>(
     unconfirmed: impl IntoIterator<Item = &'a ChangeContent>,
     device: Id,
 ) -> BTreeSet<ObjectRef> {
     let creations = unconfirmed
         .into_iter()
-        .filter(|change| creates_file(change) || ChatMessage::from_change(change).is_some());
+        .filter(|change| creates_object(change));
     let (own, others): (Vec<_>, Vec<_>) =
         creations.partition(|change| change.timestamp.device() == device);
     let own: BTreeSet<_> = own.into_iter().map(|change| change.object).collect();
     let others = others.into_iter().map(|change| change.object);
     others.filter(|object| !own.contains(object)).collect()
+}
+
+/// Änderungen von `device` an Versionen von Plugins, die auf einer Änderung von einem anderen
+/// Gerät aufbauen, die der Hauptserver laut `unconfirmed` noch nicht kennt.
+///
+/// Löschen und zurückholen lässt er nur Versionen, die er schon hat. Alles andere am Plugin
+/// muss darauf nicht warten.
+pub fn waiting_for_versions<'a>(
+    unconfirmed: impl IntoIterator<Item = &'a ChangeContent>,
+    device: Id,
+) -> BTreeSet<Id> {
+    let unconfirmed = unconfirmed.into_iter();
+    let mut changes: Vec<_> = unconfirmed.filter(|one| is_about_version(one)).collect();
+    changes.sort_by_key(|change| change.timestamp);
+    let mut unknown = BTreeSet::new();
+    let mut waiting = BTreeSet::new();
+    for change in changes {
+        let is_own = change.timestamp.device() == device;
+        if !is_own {
+            unknown.insert(change.id);
+        } else if !change.seen.is_disjoint(&unknown) {
+            unknown.insert(change.id);
+            waiting.insert(change.id);
+        }
+    }
+    waiting
+}
+
+fn creates_object(change: &ChangeContent) -> bool {
+    creates_file(change)
+        || creates_plugin(change)
+        || ChatMessage::from_change(change).is_some()
+        || GdtfFile::from_change(change).is_some()
 }
 
 /// Bekommt damit eine neue Datei oder ein neuer Ordner seinen Namen?
@@ -276,7 +317,10 @@ mod tests {
     use proptest::{collection::vec, prelude::*};
 
     use super::*;
-    use crate::{Attachment, ChatTarget, FileName, FileNode, PublicKey, Timestamp};
+    use crate::{
+        Attachment, ChatTarget, Field, FileName, FileNode, GdtfDetails, History, Plugin,
+        PluginField, PluginNumber, PublicKey, Timestamp,
+    };
 
     const PROJECT: Id = Id::from_u128(1);
     const KIM: Id = Id::from_u128(0x20);
@@ -541,6 +585,78 @@ mod tests {
             created_elsewhere([&write, &delete], other),
             [message].into()
         );
+    }
+
+    fn in_plugin(
+        author: Id,
+        number: u128,
+        field: Field,
+        text: &str,
+        seen: &[u128],
+    ) -> ChangeContent {
+        let value = match text {
+            "" => Value::Empty,
+            text => Value::Text(text.to_owned()),
+        };
+        ChangeContent {
+            timestamp: Timestamp::from_parts(
+                WallTime::from_unix_millis(u64::try_from(number).unwrap()),
+                0,
+                author,
+            ),
+            id: Id::from_u128(number),
+            author,
+            object: Plugin::object(NEW),
+            action: Action::Set { field, value },
+            seen: seen.iter().copied().map(Id::from_u128).collect(),
+            seen_decisions: [].into(),
+        }
+    }
+
+    #[test]
+    fn libraries_bring_all_their_contents_and_wait_for_new_plugins() {
+        let details = GdtfDetails::new("", "Firma", "Lampe", "", []).unwrap();
+        let mut add = GdtfFile::add(&History::default(), content(1), &details);
+        let gdtf = ChangeContent {
+            object: GdtfFile::object(content(1)),
+            ..change(KIM, NEW, add.remove(0), &[])
+        };
+        assert_eq!(contents_to_bring(&gdtf), [content(1)]);
+        assert_eq!(created_elsewhere([&gdtf], KIM), [].into());
+        assert_eq!(created_elsewhere([&gdtf], ALEX), [gdtf.object].into());
+
+        let title = in_plugin(KIM, 1, PluginField::Title.to_field(), "Farben", &[]);
+        let images = format!("{} png", content(2));
+        let images = in_plugin(KIM, 2, PluginField::Images.to_field(), &images, &[]);
+        assert_eq!(contents_to_bring(&images), [content(2)]);
+        let plugin = title.object;
+        let missing = [content(2)].into();
+        assert_eq!(
+            objects_missing_content([&title, &images], &missing),
+            [plugin].into()
+        );
+        assert_eq!(created_elsewhere([&title], ALEX), [plugin].into());
+        assert_eq!(created_elsewhere([&title], KIM), [].into());
+        // Das Plugin gab es schon. Niemand muss auf ein Bild oder einen neuen Titel warten.
+        let renamed = in_plugin(KIM, 3, PluginField::Title.to_field(), "Licht", &[9]);
+        assert_eq!(created_elsewhere([&renamed, &images], ALEX), [].into());
+    }
+
+    #[test]
+    fn only_changes_that_build_on_a_foreign_version_wait_for_it() {
+        let number = |text| PluginNumber::new(text).unwrap().field();
+        let added = in_plugin(KIM, 1, number("1.0"), "1.0", &[]);
+        let deleted = in_plugin(ALEX, 2, number("1.0"), "", &[1]);
+        let restored = in_plugin(ALEX, 3, number("1.0"), "1.0", &[2]);
+        let own = in_plugin(ALEX, 4, number("1.1"), "1.1", &[]);
+        let own_deleted = in_plugin(ALEX, 5, number("1.1"), "", &[4]);
+        let title = in_plugin(ALEX, 6, PluginField::Title.to_field(), "Licht", &[1]);
+        let all = [&title, &own_deleted, &own, &restored, &deleted, &added];
+        let ids = |ids: &[u128]| ids.iter().copied().map(Id::from_u128).collect();
+        assert_eq!(waiting_for_versions(all, ALEX), ids(&[2, 3]));
+        // Sobald der Hauptserver die Version hat, geht es weiter.
+        assert_eq!(waiting_for_versions(all[..5].to_vec(), ALEX), ids(&[]));
+        assert_eq!(waiting_for_versions(all, KIM), ids(&[]));
     }
 
     #[test]

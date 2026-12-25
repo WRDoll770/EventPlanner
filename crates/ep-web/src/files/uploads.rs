@@ -8,7 +8,7 @@
 //! Arbeitet die Desktop-App ganz ohne Server, legt sie Dateien fürs Projekt selbst ab. Dann
 //! ist nichts hochzuladen, und in der Liste steht nur, was gerade noch gespeichert wird.
 //! Ebenso ist es am temporären Server. Den Rest erledigt dort die App, siehe
-//! `docs/TEMPORAERER-SERVER.md`.
+//! `docs/TEMPORAERER-SERVER.md`. Dort legt sie auch Dateien für die GDTF-Ablage ab.
 //!
 //! In den Verlauf kommt eine Datei erst, wenn ihr Inhalt beim Server oder bei der App ist.
 
@@ -718,6 +718,9 @@ impl Uploads {
         session: Session,
         upload: Upload,
     ) -> Result<Sent, Problem> {
+        upload
+            .is_kept
+            .set_value(untrack(|| session.keeps_file(upload.project, upload.size)));
         let Some(project) = upload.project else {
             return send_gdtf(state, upload).await.map(|()| Sent::Done);
         };
@@ -730,9 +733,6 @@ impl Uploads {
             return Err(Problem::Stop(missing_project()));
         }
         let status = &upload.status;
-        upload
-            .is_kept
-            .set_value(untrack(|| session.keeps_file(upload.project, upload.size)));
         status.set(Status::Running(None));
         let unsaved = upload.unsaved.get_untracked();
         let is_saved = unsaved.is_none();
@@ -952,7 +952,11 @@ async fn send_gdtf(state: AppState, upload: Upload) -> Result<(), Problem> {
         return Err(Problem::Stop(Status::AlreadyThere(details.title())));
     }
     let report = |bytes| status.set(Status::Running(Some(bytes)));
-    transfer::send(&data, content, report).await?;
+    if upload.is_kept.get_value() {
+        transfer::store_here::<Problem>(&data, content, report).await?;
+    } else {
+        transfer::send(&data, content, report).await?;
+    }
     let object = GdtfFile::object(content);
     let result = state
         .write(|history| Ok(on(object, GdtfFile::add(history, content, &details))))

@@ -22,7 +22,10 @@ use std::{
     time::Duration,
 };
 
-use ep_core::{ChatMessage, DevicePass, FileContent, Id, LanAccess, LanPlace, ObjectRef, WallTime};
+use ep_core::{
+    ChatMessage, DevicePass, FileContent, GdtfFile, Id, LanAccess, LanPlace, ObjectRef, Plugin,
+    WallTime,
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt, AsyncWrite, AsyncWriteExt, SeekFrom},
@@ -119,6 +122,48 @@ enum Question {
     /// Wie `Offer`, für eine verschlüsselte Datei. Zu welcher Nachricht sie gehört, steht
     /// erst in deren Umschlägen. Erst ab [`crate::join::DIRECT_FILES_VERSION`].
     OfferSealed { hash: Hex<[u8; 32]>, size: u64 },
+    /// Wie `LoadNew`, für eine GDTF-Datei oder eine Datei oder ein Bild eines Plugins. Listen
+    /// gibt es dafür nicht. Erst ab [`crate::join::LIBRARIES_VERSION`].
+    LoadFromLibrary {
+        library: Library,
+        /// Kennung der GDTF-Datei oder des Plugins.
+        entry: IdText,
+        hash: Hex<[u8; 32]>,
+        size: u64,
+        start: u64,
+        end: u64,
+    },
+    /// Wie `Offer`, für die GDTF-Ablage oder ein Plugin. Erst ab
+    /// [`crate::join::LIBRARIES_VERSION`].
+    OfferToLibrary {
+        library: Library,
+        hash: Hex<[u8; 32]>,
+        size: u64,
+    },
+}
+
+/// Ablagen, die zu keinem Projekt gehören.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Library {
+    Gdtf,
+    Plugins,
+}
+
+impl Library {
+    const fn place(self) -> LanPlace {
+        match self {
+            Self::Gdtf => LanPlace::Gdtf,
+            Self::Plugins => LanPlace::Plugins,
+        }
+    }
+
+    const fn object(self, id: Id) -> ObjectRef {
+        match self {
+            Self::Gdtf => GdtfFile::object_with_id(id),
+            Self::Plugins => Plugin::object(id),
+        }
+    }
 }
 
 /// Wohin ein neuer Inhalt soll.
@@ -146,6 +191,11 @@ impl Question {
                 size,
             } => Some((Goal::Place(LanPlace::Chat(project.0)), content(hash, *size))),
             Self::OfferSealed { hash, size } => Some((Goal::DirectMessages, content(hash, *size))),
+            Self::OfferToLibrary {
+                library,
+                hash,
+                size,
+            } => Some((Goal::Place(library.place()), content(hash, *size))),
             _ => None,
         }
     }
@@ -192,8 +242,8 @@ pub trait Contents {
     fn suspect(&self, id: Id);
 
     /// Öffnet einen neuen Inhalt von `file` für das Gerät mit diesem Ausweis. `file` ist
-    /// eine Datei oder eine Nachricht im Chat. Bei einer Datei kennt der PC die Liste des
-    /// Geräts schon.
+    /// eine Datei, eine Nachricht im Chat, eine GDTF-Datei oder ein Plugin. Bei einer Datei
+    /// eines Projekts kennt der PC die Liste des Geräts schon.
     fn open_new(
         &self,
         pass: &DevicePass,
@@ -327,6 +377,7 @@ impl Shelf {
         };
         let is_shared = match place {
             LanPlace::Files(project) | LanPlace::Chat(project) => self.projects.contains(&project),
+            LanPlace::Gdtf | LanPlace::Plugins => !self.projects.is_empty(),
             LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => false,
         };
         is_shared && pass.brings_contents(place)
@@ -424,11 +475,23 @@ impl Shelf {
                 let file = contents.open_sealed(pass, envelope, sealed).await;
                 Ok((file.map_err(refused)?, place))
             }
+            Question::LoadFromLibrary {
+                library,
+                entry,
+                hash,
+                size,
+                start,
+                end,
+            } => {
+                let object = library.object(entry.0);
+                open_new(object, content(&hash, size), start..end).await
+            }
             // Das ist oben schon erledigt.
             Question::List { .. }
             | Question::Offer { .. }
             | Question::OfferAttachment { .. }
-            | Question::OfferSealed { .. } => Err(Reply::Unknown),
+            | Question::OfferSealed { .. }
+            | Question::OfferToLibrary { .. } => Err(Reply::Unknown),
         }
     }
 
@@ -674,6 +737,32 @@ pub async fn ask_attachment(
     }
 }
 
+/// Wie [`ask_new`], für eine Datei aus der GDTF-Ablage oder von einem Plugin.
+pub async fn ask_library(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    object: ObjectRef,
+    content: FileContent,
+    range: &Range<u64>,
+) -> Result<(), LoadError> {
+    let library = match LanPlace::library_of(object) {
+        Some(LanPlace::Gdtf) => Library::Gdtf,
+        Some(LanPlace::Plugins) => Library::Plugins,
+        _ => return Err(LoadError::NotAllowed),
+    };
+    let load = Question::LoadFromLibrary {
+        library,
+        entry: IdText(object.object),
+        hash: Hex(content.hash),
+        size: content.size,
+        start: range.start,
+        end: range.end,
+    };
+    match question(stream, None, &load).await? {
+        Reply::Found => Ok(()),
+        _ => Err(unexpected()),
+    }
+}
+
 /// Fragt nach den Stücken von `sealed`, in denen `plain` liegt. Danach liefert `stream` genau
 /// diese Stücke, siehe [`Pieces`].
 pub async fn ask_sealed(
@@ -785,8 +874,9 @@ impl<R: AsyncRead + Unpin> Sealing<R> {
     }
 }
 
-/// Bringt dem PC einen neuen Inhalt für die Dateien oder den Chat eines Projekts. `open`
-/// liefert ihn ab der genannten Stelle. Danach hat ihn der PC ganz.
+/// Bringt dem PC einen neuen Inhalt für die Dateien oder den Chat eines Projekts, die
+/// GDTF-Ablage oder ein Plugin. `open` liefert ihn ab der genannten Stelle. Danach hat ihn
+/// der PC ganz.
 pub async fn give<R: AsyncRead + Unpin>(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     place: LanPlace,
@@ -794,7 +884,14 @@ pub async fn give<R: AsyncRead + Unpin>(
     open: impl AsyncFnOnce(u64) -> io::Result<R>,
 ) -> Result<(), LoadError> {
     let (hash, size) = (Hex(content.hash), content.size);
+    let to_library = |library| Question::OfferToLibrary {
+        library,
+        hash: Hex(content.hash),
+        size,
+    };
     let offer = match place {
+        LanPlace::Gdtf => to_library(Library::Gdtf),
+        LanPlace::Plugins => to_library(Library::Plugins),
         LanPlace::Files(project) => Question::Offer {
             project: IdText(project),
             hash,
@@ -1051,6 +1148,8 @@ mod tests {
                 Permission::WriteFiles,
                 Permission::WriteChat,
                 Permission::WriteDirect,
+                Permission::WriteGdtf,
+                Permission::WritePlugins,
             ]
             .into_iter()
             .collect(),
@@ -1277,6 +1376,11 @@ mod tests {
                         object: file,
                     };
                     ask_new(&mut guest, &list, file, content, &range).await?;
+                } else if place == LanPlace::Gdtf {
+                    let file = GdtfFile::object_with_id(file);
+                    ask_library(&mut guest, file, content, &range).await?;
+                } else if place == LanPlace::Plugins {
+                    ask_library(&mut guest, Plugin::object(file), content, &range).await?;
                 } else {
                     ask_attachment(&mut guest, file, content, &range).await?;
                 }
@@ -1292,7 +1396,12 @@ mod tests {
 
     #[tokio::test]
     async fn new_contents_reach_the_pc_and_others() {
-        let places = [LanPlace::Files(GALA), LanPlace::Chat(GALA)];
+        let places = [
+            LanPlace::Files(GALA),
+            LanPlace::Chat(GALA),
+            LanPlace::Gdtf,
+            LanPlace::Plugins,
+        ];
         let sizes = [0, 5, NEW_PART, 2 * NEW_PART + 9];
         for (place, size) in places.into_iter().flat_map(|p| sizes.map(|size| (p, size))) {
             let bytes = file(size);
@@ -1333,9 +1442,29 @@ mod tests {
             (pass(2), LanPlace::Chat(other), FOLDER),
             (pass(2), chat, PLAN),
             (pass(2), LanPlace::Project(GALA), FOLDER),
+            (with(Permission::ReadGdtf), LanPlace::Gdtf, FOLDER),
+            (with(Permission::WritePlugins), LanPlace::Gdtf, FOLDER),
+            (pass(2), LanPlace::Gdtf, PLAN),
+            (with(Permission::ReadPlugins), LanPlace::Plugins, FOLDER),
+            (with(Permission::WriteGdtf), LanPlace::Plugins, FOLDER),
+            (pass(2), LanPlace::Plugins, PLAN),
         ] {
             let result = try_it(pass, place, content, file).await;
             assert!(matches!(result, Err(LoadError::NotAllowed)), "{result:?}");
+        }
+        // Die Ablagen gehören zu keinem Projekt. Stellt der PC gar nichts bereit, fehlen sie.
+        let now = || WallTime::from_unix_millis(NOW);
+        let empty = Shelf::new(vec![secret(1).public()], [].into(), Arc::new(now));
+        for place in [LanPlace::Gdtf, LanPlace::Plugins] {
+            let (mut guest, pc) = duplex(1024);
+            let (pass, contents) = (pass(2), OnlyPlan::new(b""));
+            let rest = async |_| -> io::Result<Cursor<Vec<u8>>> { panic!("nicht erlaubt") };
+            tokio::select! {
+                ended = empty.serve(pc, &pass, &contents) => panic!("{ended:?}"),
+                result = give(&mut guest, place, content, rest) => {
+                    assert!(matches!(result, Err(LoadError::NotAllowed)), "{result:?}");
+                }
+            }
         }
         let wrong = FileContent {
             hash: [1; 32],

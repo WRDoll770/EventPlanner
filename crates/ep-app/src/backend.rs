@@ -1,3 +1,4 @@
+mod new_plugins;
 mod sign_in;
 mod watching;
 
@@ -10,8 +11,8 @@ use std::{
 };
 
 use ep_core::{
-    Area, ContentPurpose, FileContent, FileNode, Id, NodeKind, ObjectRef, PluginImage, Preview,
-    StockItem, SwitchTimes, WallTime, separate_files,
+    Area, ContentPurpose, FileContent, FileNode, GdtfFile, Id, NodeKind, ObjectRef, PluginImage,
+    Preview, StockItem, SwitchTimes, WallTime, separate_files,
 };
 use ep_json::{
     Answer, DecideRequest, DeviceDecision, Link, Overview, Place, ReceiveAnswer, ReceiveRequest,
@@ -424,6 +425,9 @@ impl Backend {
                 if let Some(copy) = online.offline_files.instead_of_server(file) {
                     return Ok(Some(copy));
                 }
+                if GdtfFile::is_in_library(file) {
+                    return online.new_files.own_gdtf(file).await;
+                }
                 return online.new_files.own_copy(file).await;
             }
             if current.saved != Saved::Local {
@@ -500,15 +504,8 @@ impl Backend {
         &self,
         file: ObjectRef,
     ) -> Result<Option<(Arc<LanFiles>, LanFile)>, AppError> {
-        let files = {
-            let current = self.0.current.read().await;
-            let Some(online) = &current.online else {
-                return Ok(None);
-            };
-            if offline_files::may_load(&online.sync.status().borrow()) {
-                return Ok(None);
-            }
-            Arc::clone(&online.lan_files)
+        let Some(files) = self.files_at_pc().await else {
+            return Ok(None);
         };
         let Some(found) = files.find(file).await else {
             return Ok(None);
@@ -523,18 +520,19 @@ impl Backend {
         message: Id,
         number: usize,
     ) -> Result<Option<(Arc<LanFiles>, LanFile)>, AppError> {
-        let files = {
-            let current = self.0.current.read().await;
-            let Some(online) = &current.online else {
-                return Ok(None);
-            };
-            if offline_files::may_load(&online.sync.status().borrow()) {
-                return Ok(None);
-            }
-            Arc::clone(&online.lan_files)
+        let Some(files) = self.files_at_pc().await else {
+            return Ok(None);
         };
         let found = files.find_attachment(message, number).await?;
         Ok(found.map(|found| (files, found)))
+    }
+
+    /// Die Dateien am temporären Server, wenn sie gerade nicht vom Hauptserver kommen.
+    async fn files_at_pc(&self) -> Option<Arc<LanFiles>> {
+        let current = self.0.current.read().await;
+        let online = current.online.as_ref()?;
+        let is_online = offline_files::may_load(&online.sync.status().borrow());
+        (!is_online).then(|| Arc::clone(&online.lan_files))
     }
 
     /// Eine Datei an einer Chat-Nachricht, die von diesem Gerät kommt und die der
@@ -648,6 +646,15 @@ impl Backend {
         folder: &Path,
         name: &str,
     ) -> Result<String, AppError> {
+        if let Some(wanted) = self.new_plugin_files(plugin, version, file).await? {
+            let saved = match file {
+                Some(_) => wanted.save_first(folder, name).await,
+                None => wanted.save_archive(folder, name).await,
+            };
+            if let Some(saved) = self.unless_bridged(saved).await? {
+                return Ok(saved);
+            }
+        }
         let (address, session) = self.signed_in_server().await?;
         let http = &self.0.http;
         let response = http.plugin_version(&address, &session, plugin, version, file);
@@ -656,6 +663,12 @@ impl Backend {
 
     /// Lädt ein Bild von der Seite eines Plugins, damit die Oberfläche es zeigen kann.
     pub async fn plugin_image(&self, plugin: Id, image: ContentHash) -> Result<Vec<u8>, AppError> {
+        if let Some(wanted) = self.new_plugin_image(plugin, image).await? {
+            let shown = wanted.read_first().await;
+            if let Some(shown) = self.unless_bridged(shown).await? {
+                return Ok(shown);
+            }
+        }
         let (address, session) = self.signed_in_server().await?;
         let response = self.0.http.plugin_image(&address, &session, plugin, image);
         read_content(response.await?, PluginImage::MAX_BYTES as usize).await

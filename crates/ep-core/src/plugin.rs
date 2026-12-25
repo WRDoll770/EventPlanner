@@ -25,7 +25,7 @@ mod check;
 mod version;
 
 pub use check::plugin_contents;
-pub(crate) use check::{check_plugin_change, is_plugin_deletion};
+pub(crate) use check::{check_plugin_change, creates_plugin, is_about_version, is_plugin_deletion};
 pub use version::{
     AddVersionError, PluginFile, PluginNumber, PluginVersion, PluginVersionDetails,
     PluginVersionDraft, PluginVersionError,

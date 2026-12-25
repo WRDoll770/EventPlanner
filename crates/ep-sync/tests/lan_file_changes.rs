@@ -11,8 +11,9 @@ use std::{
 };
 
 use ep_core::{
-    AccountName, Action, Change, ChangeContent, DevicePass, FileContent, FileName, FileNode, Id,
-    LanAccess, ObjectRef, Permission, TempServerPc, Timestamp, Value, WallTime,
+    AccountName, Action, Change, ChangeContent, DevicePass, FileContent, FileName, FileNode,
+    GdtfDetails, GdtfFile, History, Id, ImageFormat, LanAccess, LibraryContent, ObjectRef,
+    Permission, Plugin, PluginDraft, PluginImage, TempServerPc, Timestamp, Value, WallTime,
 };
 use ep_store::{Delivery, Store};
 use ep_sync::{
@@ -113,6 +114,7 @@ impl Guest {
                 pc,
                 direct: None,
                 files: Some(LanFiles::Guest(files)),
+                has_libraries: true,
             },
             pass,
             lists,
@@ -125,6 +127,10 @@ impl Guest {
 
     /// Schreibt auf diesem Gerät und liefert die Kennungen der Änderungen.
     async fn write(&mut self, object: Id, actions: Vec<Action>) -> Vec<Id> {
+        self.write_to(file(object), actions).await
+    }
+
+    async fn write_to(&mut self, object: ObjectRef, actions: Vec<Action>) -> Vec<Id> {
         let mut changes = Vec::new();
         for action in actions {
             self.next += 1;
@@ -133,7 +139,7 @@ impl Guest {
                 timestamp: Timestamp::from_parts(time, 0, self.lan.key.public().id()),
                 id: Id::from_u128(self.next),
                 author: self.account,
-                object: file(object),
+                object,
                 action,
                 seen: [].into(),
                 seen_decisions: [].into(),
@@ -222,6 +228,7 @@ impl Pc {
                 pc: pc(),
                 direct: None,
                 files: Some(LanFiles::Pc(Arc::new(shelf))),
+                has_libraries: true,
             },
             running: JoinSet::new(),
             _folder: folder,
@@ -413,5 +420,109 @@ async fn older_devices_get_and_send_no_files() {
     sleep(A_WHILE).await;
     assert!(!old.has(&new[..1]).await);
     assert!(!has(&pc.lan.store, &own[..1]).await);
+    pc.has_no_problem();
+}
+
+fn gdtf(new: FileContent) -> ObjectRef {
+    GdtfFile::object(new)
+}
+
+/// GDTF-Datei und neues Plugin mit einem Bild. Beide warten auf ihren Inhalt.
+async fn fill_libraries(guest: &mut Guest, new: FileContent, plugin: Id) -> Vec<Id> {
+    let details = GdtfDetails::new("", "Beispiel", "Spot", "", []).unwrap();
+    let actions = GdtfFile::add(&History::default(), new, &details);
+    let mut ids = guest.write_to(gdtf(new), actions).await;
+    let page = PluginDraft {
+        title: "Farbkreis".to_owned(),
+        desk: "grandMA3".to_owned(),
+        images: vec![PluginImage {
+            content: new,
+            format: ImageFormat::Png,
+        }],
+        ..PluginDraft::default()
+    };
+    let actions = page.check().unwrap().create();
+    ids.extend(guest.write_to(Plugin::object(plugin), actions).await);
+    ids
+}
+
+const LIBRARIES: [Permission; 4] = [
+    Permission::ReadGdtf,
+    Permission::WriteGdtf,
+    Permission::ReadPlugins,
+    Permission::WritePlugins,
+];
+
+#[tokio::test]
+async fn libraries_pass_the_pc_and_open_only_with_the_right_to_read() {
+    let plugin = Id::from_u128(31);
+    let mut kim = Guest::new(KIM, &[], &LIBRARIES).await;
+    let alex = Guest::new(ALEX, &[], &LIBRARIES[..1]).await;
+    let mut pc = Pc::new().await;
+    pc.connect(&kim);
+    pc.connect(&alex);
+    let new = content(1);
+    kim.lan.store.add_new_content(new).await.unwrap();
+    let ids = fill_libraries(&mut kim, new, plugin).await;
+    sleep(A_WHILE).await;
+    for id in &ids {
+        assert!(!has(&pc.lan.store, &[*id]).await);
+    }
+    kim.given.send_replace([new].into());
+    eventually(&pc.lan.store, &ids).await;
+    // Alex liest nur die GDTF-Ablage.
+    eventually(&alex.lan.store, &ids[..1]).await;
+    sleep(A_WHILE).await;
+    assert!(!alex.has(&ids[1..2]).await);
+
+    let shown = async |lan: &Lan, guest: &Guest, object, new| {
+        let shown = lan.shown_in_library(&guest.pass, object, new).await;
+        shown.unwrap()
+    };
+    let nothing = LibraryContent::default();
+    let (file, plugin) = (gdtf(new), Plugin::object(plugin));
+    // Erst, wenn Kim den Inhalt nachweislich selbst gebracht hat.
+    assert_eq!(shown(&pc.lan, &kim, file, new).await, nothing);
+    pc.lan.store.remember_brought(KIM, new).await.unwrap();
+    for guest in [&kim, &alex] {
+        assert!(shown(&pc.lan, guest, file, new).await.is_file);
+    }
+    let image = Some(ImageFormat::Png);
+    assert_eq!(shown(&pc.lan, &kim, plugin, new).await.image, image);
+    assert_eq!(shown(&pc.lan, &alex, plugin, new).await, nothing);
+    assert_eq!(shown(&pc.lan, &kim, file, content(2)).await, nothing);
+    let mut empty = pc.lan.clone();
+    empty.pc.projects.clear();
+    assert_eq!(shown(&empty, &kim, file, new).await, nothing);
+    pc.has_no_problem();
+}
+
+/// Beides läuft weiter, nur die Ablagen bleiben auf dem eigenen Gerät.
+#[tokio::test]
+async fn older_devices_get_and_send_nothing_from_the_libraries() {
+    let rights = [&LIBRARIES[..], &WRITER].concat();
+    let mut kim = Guest::new(KIM, &[PLANS], &rights).await;
+    let mut old = Guest::new(ALEX, &[PLANS], &rights).await;
+    old.lan.has_libraries = false;
+    let mut pc = Pc::new().await;
+    pc.connect(&kim);
+    let here = pc.lan.clone();
+    pc.lan.has_libraries = false;
+    pc.connect(&old);
+    pc.lan = here;
+    let own = fill_libraries(&mut old, content(2), Id::from_u128(32)).await;
+    let from_old = old.create(Id::from_u128(22), Some(PLANS), content(3)).await;
+    let new = fill_libraries(&mut kim, content(1), Id::from_u128(31)).await;
+    let file = kim.create(Id::from_u128(21), Some(PLANS), content(4)).await;
+    eventually(&pc.lan.store, &new).await;
+    eventually(&old.lan.store, &file).await;
+    eventually(&kim.lan.store, &from_old).await;
+    sleep(A_WHILE).await;
+    for id in &new {
+        assert!(!old.has(&[*id]).await);
+    }
+    for id in &own {
+        assert!(!has(&pc.lan.store, &[*id]).await);
+    }
     pc.has_no_problem();
 }

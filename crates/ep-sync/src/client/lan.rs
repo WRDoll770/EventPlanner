@@ -17,8 +17,9 @@ use std::{
 
 use ep_core::{
     Attachment, Author, Change, ChangeContent, ChangeRejected, ChatMessage, Confirmation,
-    DevicePass, Entry, FileContent, History, Id, LanFileChanges, LanPlace, LanViewer, ObjectRef,
-    Place, TempServerPc, WallTime, deleted_messages, is_file_change, objects_missing_content,
+    DevicePass, Entry, FileContent, History, Id, LanFileChanges, LanPlace, LanViewer,
+    LibraryContent, ObjectRef, Place, TempServerPc, WallTime, deleted_messages, is_file_change,
+    objects_missing_content,
 };
 use ep_store::{Foreign, Store, StoreError};
 use tokio::{
@@ -60,6 +61,8 @@ pub struct Lan {
     pub direct: Option<Direct>,
     /// Fehlt, wenn die andere Seite keine Änderungen an Dateien kennt.
     pub files: Option<LanFiles>,
+    /// Kennt die andere Seite GDTF-Ablage und Plugins?
+    pub has_libraries: bool,
 }
 
 /// Was der Abgleich für Änderungen an Dateien braucht.
@@ -544,7 +547,11 @@ impl Lan {
             let is_shared = self.files.is_some() && self.pc.shares(project);
             return is_shared.then_some(LanPlace::Files(project));
         }
-        self.pc.place_of(change, &known.messages)
+        let place = self.pc.place_of(change, &known.messages);
+        let is_known = |place: &LanPlace| {
+            self.has_libraries || !matches!(place, LanPlace::Gdtf | LanPlace::Plugins)
+        };
+        place.filter(is_known)
     }
 
     /// Der PC kennt nicht jede Datei selbst. Eine Löschung verrät nicht, was sie löscht.
@@ -686,8 +693,29 @@ impl Lan {
         Ok(found.map(|attachment| (project, attachment)))
     }
 
-    /// Dateien und Nachrichten aus `outbox`, zu denen dem PC noch ein neuer Inhalt fehlt. In
-    /// `given` steht, was er schon hat.
+    /// Als was steht dieser Inhalt in der GDTF-Datei oder dem Plugin `object`, wenn das Gerät
+    /// mit diesem Ausweis davon lesen darf? Nur am PC. Ob es Dateien daraus auch herunterladen
+    /// darf, prüft der Aufrufer.
+    pub async fn shown_in_library(
+        &self,
+        pass: &DevicePass,
+        object: ObjectRef,
+        content: FileContent,
+    ) -> Result<LibraryContent, StoreError> {
+        let place = LanPlace::library_of(object);
+        if !self.has_libraries
+            || self.pc.projects.is_empty()
+            || !place.is_some_and(|place| pass.reads(place))
+        {
+            return Ok(LibraryContent::default());
+        }
+        let history = self.store.history_of(&[object].into()).await?;
+        let brought = self.store.brought_by(content).await?;
+        Ok(LibraryContent::find(&history, object, content, &brought))
+    }
+
+    /// Dateien, Nachrichten und Plugins aus `outbox`, zu denen dem PC noch ein neuer Inhalt
+    /// fehlt. In `given` steht, was er schon hat.
     async fn objects_to_wait_for(
         &self,
         outbox: &[Change],

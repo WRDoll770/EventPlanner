@@ -164,15 +164,37 @@ impl Session {
         self.has_chat_files_at_pc(target) && !self.can_send(size)
     }
 
+    /// Gehen neue Dateien der GDTF-Ablage und von Plugins gerade über den temporären Server?
+    /// Er hat nur, was seit dem Ausfall dazukam.
+    pub fn has_libraries_at_pc(&self) -> bool {
+        self.temp_server
+            .with(|temp_server| temp_server.has_libraries)
+    }
+
+    /// Geht eine Datei dieser Größe gerade über den temporären Server in die GDTF-Ablage,
+    /// weil der Hauptserver sie nicht annimmt?
+    pub fn sends_gdtf_to_pc(&self, size: u64) -> bool {
+        self.has_libraries_at_pc() && !self.can_send(size)
+    }
+
+    /// Ebenso für Dateien und Bilder von Plugins. Über ein anderes Gerät gehen sie nicht
+    /// zum Hauptserver.
+    pub fn sends_plugins_to_pc(&self) -> bool {
+        self.has_libraries_at_pc() && !self.can_upload()
+    }
+
     /// Wie [`Self::can_upload`], für eine Datei dieser Größe.
     pub fn can_send(&self, size: u64) -> bool {
         self.can_load(size) && !self.is_provisional.get()
     }
 
     /// Legt die App eine Datei dieser Größe selbst ab, weil sie nicht zum Hauptserver kann?
-    /// Ohne `project` ist sie für die GDTF-Ablage, die es nur dort gibt.
+    /// Ohne `project` ist sie für die GDTF-Ablage. Die gibt es ganz ohne Server nicht.
     pub fn keeps_file(&self, project: Option<Id>, size: u64) -> bool {
-        project.is_some_and(|project| self.keeps_files() || self.sends_to_pc(project, size))
+        match project {
+            Some(project) => self.keeps_files() || self.sends_to_pc(project, size),
+            None => self.sends_gdtf_to_pc(size),
+        }
     }
 
     /// Was für Dateien gilt, solange alles andere auf eigenes Internet wartet.

@@ -1,6 +1,6 @@
 # Temporärer Server
 
-> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192) und laden, ergänzen und ändern über ihn die Dateien der Projekte (#481) und hängen Dateien an Nachrichten in deren Chat (#482). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
+> **Stand:** Der festgelegte PC springt von selbst ein, und die anderen Desktop-Apps finden ihn (#305). Admins legen ihn auf der Seite „Temporärer Server“ fest, und am PC lässt man dort die Geräte herein (#317). Browser im selben Netz können mitlesen (#332). Ändern dürfen sie dort nichts (#331). Desktop-Apps teilen über ihn auch Dateien kurz (#192) und laden, ergänzen und ändern über ihn die Dateien der Projekte (#481) und hängen Dateien an Nachrichten in deren Chat (#482). Auch Neues in der GDTF-Ablage und bei Plugins geht über ihn (#530). Hat nur ein Gerät Internet, erreichen die anderen darüber den Hauptserver (#31). Ist es der festgelegte PC, geht alles über ihn, auch Dateien. Ist es ein anderes, gehen kurz geteilte Dateien darüber, wenn die Person dort zustimmt (#195). Fehlt der PC, hilft jede andere Desktop-App mit Internet beim Abgleich (#397). Browser erreichen den Hauptserver über den festgelegten PC, wenn das Gerät einmal dafür eingestellt ist (#399).
 
 Ist kein Hauptserver erreichbar, auch nicht Server 2, übernimmt nach 30 Sekunden ein festgelegter PC im lokalen Netz (E2). Dann ist niemand da, der Konten und Rechte kennt. Deshalb verteilt der Hauptserver vorher Ausweise, mit denen sich Gerät und PC gegenseitig prüfen.
 
@@ -74,20 +74,20 @@ PC und Geräte arbeiten dabei mit demselben Speicher wie beim Abgleich mit dem H
 2. Wer mehr kennt, schickt der anderen Seite, was ihr fehlt. Der PC prüft dabei die Unterschrift des Hauptservers.
 3. Das Gerät schickt die eigenen Änderungen aus seinem Postausgang, danach jede neue sofort.
 4. Der PC prüft Unterschrift, Gerät, Konto, Recht und Projekt. Er speichert die Änderung dauerhaft und antwortet erst danach mit `saved`.
-5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Aus einem Projekt, für das im Ausweis „Projekte lesen“ fehlt, bekommt ein Gerät nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben. Für den Chat eines Projekts gelten genauso „Projekt-Chat lesen“ und „Projekt-Chat schreiben“, für [Material und Wiki](#material-und-wiki) deren eigene Rechte.
+5. Der PC gibt alles an die anderen Geräte weiter, auch seine eigenen Änderungen. Aus einem Projekt, für das im Ausweis „Projekte lesen“ fehlt, bekommt ein Gerät nichts, darf aber mit „Projekte schreiben“ eigene Änderungen abgeben. Für den Chat eines Projekts gelten genauso „Projekt-Chat lesen“ und „Projekt-Chat schreiben“, für [Material und Wiki](#material-und-wiki) sowie [GDTF-Ablage und Plugins](#gdtf-ablage-und-plugins) deren eigene Rechte.
 
 **Nichts davon ist endgültig.** Eigene Änderungen bleiben auf jedem Gerät im Postausgang, auch nach `saved` und auch, wenn der PC sie ablehnt. Ist der Hauptserver zurück, schickt sie ihm jedes Gerät selbst, und er entscheidet. Fällt der PC aus, geht deshalb nichts verloren. Was von anderen kommt, gilt als unbestätigt, bis der Hauptserver es bestätigt. Lehnt er es ab, [verschwindet es](ABGLEICH.md#ablehnungen) auf allen Geräten außer dem des Verfassers.
 
-Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat [mit ihren Dateien](#dateien-und-sprachnachrichten-im-chat), [Dateien im Projekt](#dateien-im-projekt-über-den-pc), Material und Wiki sowie [verschlüsselte Direktnachrichten](#direktnachrichten-über-den-pc). Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
+Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn festgelegt hat, Nachrichten in deren Chat [mit ihren Dateien](#dateien-und-sprachnachrichten-im-chat), [Dateien im Projekt](#dateien-im-projekt-über-den-pc), [Material und Wiki](#material-und-wiki), [GDTF-Ablage und Plugins](#gdtf-ablage-und-plugins) sowie [verschlüsselte Direktnachrichten](#direktnachrichten-über-den-pc). Anderes bleibt auf dem Gerät, bis der Hauptserver zurück ist:
 
 | Was | Warum |
 | --- | --- |
 | Freigaben von Dateien | Sie stehen nicht im Verlauf, und ändern kann sie nur der Hauptserver. |
 | Direktnachrichten an Personen, für die ein Gerät keinen Schlüssel kennt | Siehe [Direktnachrichten über den PC](#direktnachrichten-über-den-pc). |
-| GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
+| Ältere Dateien aus Chat, GDTF-Ablage und Plugins | Der PC hält vor einem Ausfall nur [Dateien aus Projekten](#dateien-im-projekt-über-den-pc) bereit. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
-Auch das soll noch dazukommen, siehe E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
+Was davon noch dazukommen soll, steht bei E1 in [ARCHITEKTUR.md](ARCHITEKTUR.md#getroffene-entscheidungen).
 
 ### Chat der Projekte
 
@@ -125,6 +125,31 @@ Beide gehören zu keinem Projekt. Deshalb gehen sie immer über den PC, egal wel
 - **Ältere Apps** gleichen weiter ab, bekommen Material und Wiki aber erst über den Hauptserver. Ob der PC beides weitergibt, erkennt ein Gerät an Version 6 des Beitritts.
 
 Was die App am PC verbirgt, steht in `ep-app`, `viewer.rs`.
+
+### GDTF-Ablage und Plugins
+
+Auch sie gehören zu keinem Projekt und gehen immer über den PC. Die Dateien nehmen denselben Weg wie [im Chat](#dateien-und-sprachnachrichten-im-chat):
+
+1. Die App prüft eine GDTF-Datei, bevor sie sie annimmt. Eine ungültige kommt nicht bis zum PC.
+2. Das Gerät bringt zuerst die Inhalte zum PC, in Teilen und mit Prüfsumme. Bei Plugins sind das die Dateien einer Version und die Bilder. Erst danach bekommt er den Eintrag und gibt ihn weiter.
+3. Ein Gerät lädt einen Inhalt mit der Kennung der GDTF-Datei oder des Plugins. Der PC sieht nach, ob er wirklich dazugehört, und wer ihn eingetragen hat, muss ihn selbst gebracht haben.
+4. Ist der Hauptserver zurück, bekommt er vom Gerät des Verfassers erst die Inhalte und dann den Eintrag. Er prüft wie immer selbst. Lehnt er etwas ab, etwa weil es keine GDTF-Datei ist oder die Versionsnummer schon vergeben ist, sieht der Verfasser den Grund, und auf den anderen Geräten verschwindet der Eintrag.
+
+| Was | Nötiges Recht, das der PC im Ausweis prüft |
+| --- | --- |
+| Einträge und Bilder sehen | „GDTF-Ablage lesen“ oder „Plugins lesen“ |
+| Hinzufügen, ändern, wiederherstellen | „GDTF-Ablage schreiben“ oder „Plugins schreiben“ |
+| Löschen | „GDTF-Dateien löschen“ oder „Plugins löschen“ |
+| GDTF-Dateien und Versionen herunterladen | zusätzlich zum Lesen „Dateien herunterladen“ |
+
+- **Ohne „Dateien herunterladen“** gibt der PC nur Bilder von Plugins heraus, und nur, wenn der Inhalt wirklich als PNG, JPEG oder WebP beginnt.
+- **Mehrere Dateien einer Version** packt die App selbst in ein ZIP-Archiv, wie sonst der Hauptserver.
+- **Ändert jemand ein Plugin, das der Hauptserver noch nicht kennt**, wartet diese Änderung auf dem Gerät, bis das Plugin dort angekommen ist. Ebenso wartet das Löschen einer neuen Version.
+- **Ältere Dateien und Bilder**, von vor dem Ausfall, hat der PC nicht. Die Einträge dazu sieht man trotzdem.
+- **Darf die Person am PC einen der Bereiche nicht lesen**, gilt dasselbe wie bei Material und Wiki.
+- **Ältere Apps** gleichen weiter ab. GDTF-Ablage und Plugins bleiben dort auf dem Gerät, bis der Hauptserver zurück ist. Ob der PC beides weitergibt, erkennt ein Gerät an Version 12 des Beitritts.
+
+Zu welcher Datei ein Inhalt gehört, entscheidet `LibraryContent::find` in `ep-core`.
 
 ### Protokoll
 
@@ -508,7 +533,7 @@ Lehnt der Hauptserver den Eintrag ab, verschwindet er [auf allen anderen Geräte
 | --- | --- |
 | Dateien vom Hauptserver | verschlüsselt. Den Schlüssel hat der PC nicht, außer die Person dort darf die Datei selbst sehen. |
 | Namen und Ordner, die sie nicht sehen darf | gar nicht. Zu sehen sind nur Zahl und Größe der Dateien und zufällige Kennungen. |
-| Was während eines Ausfalls in Projekten und ihrem Chat dazukommt | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
+| Was während eines Ausfalls in Projekten, ihrem Chat, der GDTF-Ablage und bei Plugins dazukommt | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
 | Dateien aus [Direktnachrichten](#direktnachrichten-über-den-pc) | verschlüsselt. Den Schlüssel hat der PC nicht, außer die Person dort hat die Nachricht geschrieben oder bekommen. |
 
 Das Vorletzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich. Lässt ein neuer Inhalt auf der Festplatte weniger Platz als die Reserve übrig, nimmt er ihn nicht an, und die Datei wartet auf den Hauptserver.

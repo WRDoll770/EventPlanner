@@ -158,6 +158,7 @@ impl Runner {
             },
             direct: None,
             files: None,
+            has_libraries: false,
         }
     }
 

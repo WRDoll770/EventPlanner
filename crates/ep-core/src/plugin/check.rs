@@ -14,6 +14,23 @@ pub(crate) fn is_plugin_deletion(change: &ChangeContent) -> bool {
     }
 }
 
+/// Bekommt damit ein neues Plugin seinen Titel oder sein Pult? Ohne beides gibt es keins,
+/// und leer sind sie später nie wieder.
+pub(crate) fn creates_plugin(change: &ChangeContent) -> bool {
+    let Action::Set { field, .. } = &change.action else {
+        return false;
+    };
+    let needed = [PluginField::Title, PluginField::Desk];
+    let is_needed = needed.iter().any(|needed| needed.to_field() == *field);
+    change.object.project == PLUGINS && is_needed && change.seen.is_empty()
+}
+
+/// Fügt die Änderung eine Version hinzu, löscht sie oder holt sie zurück?
+pub(crate) fn is_about_version(change: &ChangeContent) -> bool {
+    matches!(&change.action, Action::Set { field, .. }
+        if change.object.project == PLUGINS && is_version(field))
+}
+
 fn is_version(field: &Field) -> bool {
     field.as_str().starts_with(VERSION)
 }

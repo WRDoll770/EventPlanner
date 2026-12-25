@@ -97,8 +97,14 @@ fn Meaning() -> impl IntoView {
     let has_new_files = Memo::new(move |_| !session.temp_server.read().new_files.is_empty());
     let has_chat_files = Memo::new(move |_| !session.temp_server.read().chat_files.is_empty());
     let has_direct_files = Memo::new(move |_| !session.temp_server.read().direct_files.is_empty());
+    let has_libraries = Memo::new(move |_| session.has_libraries_at_pc());
     let shared = move || {
-        if has_material_and_wiki.get() {
+        if has_libraries.get() {
+            "Was du in den Projekten, im Material, im Wiki, in der GDTF-Ablage und bei den \
+             Plugins änderst und im Chat der Projekte schreibst, sehen die anderen Geräte in \
+             diesem Netz sofort. Bei den Projekten gilt das nur für die, die ein Admin dafür \
+             ausgewählt hat. "
+        } else if has_material_and_wiki.get() {
             "Was du in den Projekten, im Material und im Wiki änderst und im Chat der Projekte \
              schreibst, sehen die anderen Geräte in diesem Netz sofort. Bei den Projekten gilt \
              das nur für die, die ein Admin dafür ausgewählt hat. "
@@ -141,7 +147,15 @@ fn Meaning() -> impl IntoView {
         }
     };
     let kept = move || {
-        if has_chat_files.get() && has_direct_files.get() {
+        if has_libraries.get() && has_direct_files.get() {
+            "Andere Projekte und Entscheidungen zu Konflikten bleiben bis dahin auf diesem \
+             Rechner. Ältere Dateien im Chat, in der GDTF-Ablage und bei den Plugins gibt es erst \
+             wieder vom Hauptserver."
+        } else if has_libraries.get() {
+            "Andere Projekte und Entscheidungen zu Konflikten bleiben bis dahin auf diesem \
+             Rechner, auch Direktnachrichten mit Dateien. Ältere Dateien im Chat, in der \
+             GDTF-Ablage und bei den Plugins gibt es erst wieder vom Hauptserver."
+        } else if has_chat_files.get() && has_direct_files.get() {
             "Andere Projekte, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten bleiben bis \
              dahin auf diesem Rechner. Ältere Dateien im Chat gibt es erst wieder vom \
              Hauptserver."
