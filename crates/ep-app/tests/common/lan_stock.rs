@@ -142,6 +142,11 @@ fn assert_nowhere(folder: &std::path::Path, secret: &str) {
         if path.to_string_lossy().ends_with("-shm") {
             continue;
         }
+        // Hält die Ablage geöffnet. Auch sie lässt sich unter Windows nicht lesen.
+        if path.ends_with("lock") {
+            assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+            continue;
+        }
         let bytes = fs::read(&path).unwrap();
         let mut parts = bytes.windows(secret.len());
         let is_found = parts.any(|part| part == secret.as_bytes());
