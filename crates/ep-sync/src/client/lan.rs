@@ -29,7 +29,7 @@ use tokio::{
 
 use super::{
     connection::{SEND_TIMEOUT, SILENCE_TIMEOUT},
-    direct::{Direct, Outgoing},
+    direct::{Direct, Outgoing, news_about_given},
 };
 use crate::{
     BadSignature, EntryDigest, KnownServers, NewFileList, PublicKey, Receipt, SecretKey,
@@ -474,8 +474,12 @@ impl Lan {
         news.wait_for_peer().await?;
         let mut ping = ping();
         let mut outgoing = Outgoing::default();
+        let mut sealed_files = self.direct.as_ref().and_then(|direct| direct.given.clone());
         loop {
             saved.borrow_and_update();
+            if let Some(given) = &mut sealed_files {
+                given.borrow_and_update();
+            }
             if let Some(files) = &mut files {
                 show_lists(writer, files, &mut shown).await?;
             }
@@ -503,6 +507,7 @@ impl Lan {
             tokio::select! {
                 changed = saved.changed() => changed.map_err(|_| LanEnded::Lost)?,
                 () = news_about_files(&mut files) => {}
+                () = news_about_given(&mut sealed_files) => {}
                 Some(envelopes) = received.recv() => {
                     if !envelopes.is_empty() {
                         send(writer, &GuestMessage::Received(envelopes).to_json()).await?;
@@ -966,7 +971,13 @@ pub(super) fn part_size(part: &SealedPart) -> usize {
 }
 
 fn sealed_size(message: &Sealed) -> usize {
-    message.parts.iter().map(part_size).sum()
+    // Zwei Prüfsummen und zwei Größen je Datei.
+    const FILE: usize = 256;
+    let files = message
+        .files
+        .as_ref()
+        .map_or(0, |files| files.contents.len());
+    message.parts.iter().map(part_size).sum::<usize>() + files * FILE
 }
 
 fn ping() -> tokio::time::Interval {

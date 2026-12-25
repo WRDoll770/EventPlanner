@@ -35,12 +35,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki`, `direct_messages`, `files`, `new_files`, `chat_files`, `is_pc_full` und mit `data` neue Einträge. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki`, `direct_messages`, `files`, `new_files`, `chat_files`, `direct_files`, `is_pc_full` und mit `data` neue Einträge. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], files: [], new_files: [], chat_files: [], is_pc_full: false, data: 0, ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], files: [], new_files: [], chat_files: [], direct_files: [], is_pc_full: false, data: 0, ...start };
     const calls = [];
     const sizes = [];
     const server = { devices: [], chosen: null };
@@ -54,8 +54,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, is_pc_full, data } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, is_pc_full };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, direct_files, is_pc_full, data } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, direct_files, is_pc_full };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data, place: { signed_in } };
       },
@@ -905,4 +905,60 @@ scenario("Dateien im Chat gehen über den temporären Server und bleiben hier, b
   await said("Der Ablauf").getByText("Geht an die Geräte").waitFor({ state: "detached" });
   while (await kept()) await page.waitForTimeout(50);
   assert.equal(await said("Der Ablauf").count(), 1);
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Dateien in Direktnachrichten gehen über den temporären Server, wenn beide Seiten das können", async ({ open, anotherBrowser }) => {
+  const stored = await storedProjects(open, ["Sommerfest"]);
+  const [first] = stored.map((text) => JSON.parse(text));
+  const picture = [...photo.buffer];
+  const received = JSON.stringify({
+    ...first,
+    id: `${"0".repeat(30)}a1`,
+    counter: first.counter + 100,
+    author: ALEX,
+    project: CHAT,
+    object: `${"0".repeat(30)}b1`,
+    seen: [],
+    confirmed: false,
+    action: { set: { field: "message", value: { text: `person ${KIM} 1\nfile ${"ab".repeat(32)} ${picture.length} Bühne.png\n` } } },
+  });
+  const permissions = ["read_projects", "read_direct", "write_direct"];
+  const page = await openApp(anotherBrowser, {
+    entries: [...stored, received], permissions, link: "offline", state: "connected",
+    chats: [first.project], chat_files: [first.project], direct_messages: [ALEX, KIM],
+  });
+  await page.evaluate(({ picture, first, KIM }) => {
+    window.picture = picture;
+    window.onWrite = (actions) => {
+      for (const { project, object, action } of actions) {
+        window.entries.push(JSON.stringify({ ...first, id: `${"0".repeat(29)}e0${window.entries.length}`, counter: first.counter + 200 + window.entries.length, author: KIM, project, object, seen: [], confirmed: false, action }));
+      }
+    };
+  }, { picture, first, KIM });
+  await page.evaluate((id) => { location.hash = `#/chat/${id}`; }, ALEX);
+  const said = page.getByRole("article").filter({ hasText: "Der Ablauf" });
+  await page.locator("input[type=file]:not([accept])").setInputFiles({ name: "Ablauf.txt", mimeType: "text/plain", buffer: Buffer.from("Plan") });
+  await page.getByRole("textbox", { name: "Nachricht" }).fill("Der Ablauf");
+  await button(page, "Senden").click();
+
+  // Ein PC mit einer älteren App nimmt in Direktnachrichten keine Dateien.
+  await said.getByText("Wird gesendet, sobald der Server erreichbar ist.").waitFor();
+  await page.getByText("Was heißt das?").click();
+  await page.getByText("auch Direktnachrichten mit Dateien.").waitFor();
+
+  await change(page, { direct_files: [ALEX, KIM] });
+  await said.getByText("Geht an die Geräte am temporären Server.").waitFor();
+  assert.equal(await said.count(), 1);
+  const calls = await page.evaluate(() => window.calls);
+  assert.ok(calls.indexOf("add_file_part") < calls.lastIndexOf("write"));
+  assert.ok(!calls.includes("send_bytes"));
+  await page.getByText("auch mit Dateien und Sprachnachrichten").waitFor();
+  assert.equal(await page.getByText("auch Direktnachrichten mit Dateien.").count(), 0);
+
+  // Der PC gibt sie nur denen, die auch herunterladen dürfen.
+  await page.getByText("Dieses Bild ist nur mit Verbindung zum Server zu sehen.").waitFor();
+  await assertFitsPhone(page);
+  await change(page, { permissions: [...permissions, "download_files"] });
+  await button(page, "Bild Bühne.png groß zeigen").waitFor();
+  await assertFitsPhone(page);
 }, { viewport: { width: 360, height: 740 } });

@@ -225,9 +225,9 @@ pub fn start(state: AppState, session: Session) {
     outgoing.wake.set_value(Some(wake));
     Effect::new(move |_| {
         // Bei jeder Änderung. Vielleicht geht jetzt auch eine größere Datei.
-        let has_pc = session
-            .temp_server
-            .with(|temp_server| !temp_server.chat_files.is_empty());
+        let has_pc = session.temp_server.with(|temp_server| {
+            !(temp_server.chat_files.is_empty() && temp_server.direct_files.is_empty())
+        });
         // Steht zuerst da, damit jede Antwort des Hauptservers sofort zählt.
         let has_answer = !outgoing.answers(state).is_empty();
         if has_answer || session.can_send(0) || has_pc {
@@ -282,8 +282,7 @@ fn can_go(session: Session, message: &OutgoingMessage) -> bool {
 /// Nimmt gerade die App die Dateien dieser Nachricht, damit sie über den temporären Server
 /// gehen?
 fn is_kept(session: Session, message: &OutgoingMessage) -> bool {
-    let project = project_of(message.target);
-    untrack(|| session.sends_chat_to_pc(project, largest_file(message)))
+    untrack(|| session.sends_chat_to_pc(message.target, largest_file(message)))
 }
 
 pub const fn project_of(target: ChatTarget) -> Option<Id> {

@@ -21,6 +21,7 @@ use crate::{
     hidden_bookings::load_hidden_bookings,
     new_contents::load_new_contents,
     project_access::{access_to, add_creator},
+    sealed_contents::{SealedContent, insert_sealed_contents},
     server_list::newest_term,
     store::{find_change, insert_change, load_history},
     uploaded_contents::{content_origin, contents_of},
@@ -355,6 +356,17 @@ impl Store {
         changes: &[Change],
         digest: impl Fn(&ChangeContent) -> [u8; 32],
     ) -> Result<Vec<Foreign>, StoreError> {
+        self.save_foreign_messages(changes, &[], digest).await
+    }
+
+    /// Wie [`Store::save_foreign`], zusammen mit den Schlüsseln zu Dateien an diesen
+    /// Nachrichten. Einzeln hielte das Aufräumen sie vielleicht für überflüssig.
+    pub async fn save_foreign_messages(
+        &self,
+        changes: &[Change],
+        keys: &[SealedContent],
+        digest: impl Fn(&ChangeContent) -> [u8; 32],
+    ) -> Result<Vec<Foreign>, StoreError> {
         let digests: Vec<_> = changes.iter().map(|one| digest(&one.content)).collect();
         let mut transaction = self.write().await?;
         let mut results = Vec::with_capacity(changes.len());
@@ -373,8 +385,9 @@ impl Store {
                 Foreign::New
             });
         }
+        let has_new_keys = insert_sealed_contents(&mut transaction, keys).await?;
         // Sonst weckt auch eine Wiederholung alle, die auf Neues warten.
-        if results.contains(&Foreign::New) {
+        if results.contains(&Foreign::New) || has_new_keys {
             transaction.commit().await?;
         }
         Ok(results)

@@ -9,6 +9,9 @@
 //! Neue Inhalte, die der Hauptserver noch nicht hat, bringt das Gerät selbst zum PC. Dort
 //! liegen sie offen, denn einen Schlüssel für alle könnte nur der Hauptserver verteilen.
 //! Wer sie bekommt, sagt [`Contents::open_new`].
+//!
+//! Dateien aus Direktnachrichten verschlüsselt vorher das Gerät des Verfassers. Den Schlüssel
+//! bekommen die anderen Geräte in den Umschlägen, nie der PC.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,6 +33,7 @@ use tokio::{
 use crate::{
     ContentKey, NewFileList, PublicKey, SignedLanAccess, frame,
     hex::{Hex, IdText},
+    lan::EnvelopeId,
     lan_cipher::FileCipher,
     message::to_json,
 };
@@ -103,22 +107,45 @@ enum Question {
         hash: Hex<[u8; 32]>,
         size: u64,
     },
+    /// Wie `LoadNew`, für eine verschlüsselte Datei zu einem Umschlag dieses Geräts. Gezählt
+    /// wird im verschlüsselten Inhalt. Erst ab [`crate::join::DIRECT_FILES_VERSION`].
+    LoadSealed {
+        envelope: EnvelopeId,
+        hash: Hex<[u8; 32]>,
+        size: u64,
+        start: u64,
+        end: u64,
+    },
+    /// Wie `Offer`, für eine verschlüsselte Datei. Zu welcher Nachricht sie gehört, steht
+    /// erst in deren Umschlägen. Erst ab [`crate::join::DIRECT_FILES_VERSION`].
+    OfferSealed { hash: Hex<[u8; 32]>, size: u64 },
+}
+
+/// Wohin ein neuer Inhalt soll.
+#[derive(Clone, Copy)]
+enum Goal {
+    Place(LanPlace),
+    DirectMessages,
 }
 
 impl Question {
     /// Wohin ein neuer Inhalt soll, wenn das Gerät einen anbietet.
-    const fn offer(&self) -> Option<(LanPlace, FileContent)> {
+    const fn offer(&self) -> Option<(Goal, FileContent)> {
         match self {
             Self::Offer {
                 project,
                 hash,
                 size,
-            } => Some((LanPlace::Files(project.0), content(hash, *size))),
+            } => Some((
+                Goal::Place(LanPlace::Files(project.0)),
+                content(hash, *size),
+            )),
             Self::OfferAttachment {
                 project,
                 hash,
                 size,
-            } => Some((LanPlace::Chat(project.0), content(hash, *size))),
+            } => Some((Goal::Place(LanPlace::Chat(project.0)), content(hash, *size))),
+            Self::OfferSealed { hash, size } => Some((Goal::DirectMessages, content(hash, *size))),
             _ => None,
         }
     }
@@ -172,6 +199,14 @@ pub trait Contents {
         pass: &DevicePass,
         file: ObjectRef,
         content: FileContent,
+    ) -> impl Future<Output = Result<Self::File, NoNewContent>> + Send;
+
+    /// Öffnet eine verschlüsselte Datei zu diesem Umschlag für das Gerät mit diesem Ausweis.
+    fn open_sealed(
+        &self,
+        pass: &DevicePass,
+        envelope: EnvelopeId,
+        sealed: FileContent,
     ) -> impl Future<Output = Result<Self::File, NoNewContent>> + Send;
 
     /// Nimmt den Teil ab `start` auf und liefert, wie viele Bytes danach da sind. Sind es
@@ -266,8 +301,8 @@ impl Shelf {
             if !parts.is_empty() {
                 self.learn(&std::mem::take(&mut parts), pass.device);
             }
-            if let Some((place, content)) = question.offer() {
-                let reply = if self.takes(pass, place) {
+            if let Some((goal, content)) = question.offer() {
+                let reply = if self.takes(pass, goal) {
                     receive_new(&mut stream, contents, pass.account, content).await?
                 } else {
                     Reply::NotAllowed
@@ -286,7 +321,10 @@ impl Shelf {
         }
     }
 
-    fn takes(&self, pass: &DevicePass, place: LanPlace) -> bool {
+    fn takes(&self, pass: &DevicePass, goal: Goal) -> bool {
+        let Goal::Place(place) = goal else {
+            return pass.writes_direct_messages();
+        };
         let is_shared = match place {
             LanPlace::Files(project) | LanPlace::Chat(project) => self.projects.contains(&project),
             LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => false,
@@ -310,15 +348,16 @@ impl Shelf {
             is_allowed.then_some(()).ok_or(Reply::NotAllowed)
         };
         let fits = |place: &Range<u64>, length| place.start <= place.end && place.end <= length;
+        let refused = |reason| match reason {
+            NoNewContent::NotAllowed => Reply::NotAllowed,
+            NoNewContent::NotHere => Reply::NotHere,
+        };
         let open_new = async |file, content: FileContent, place: Range<u64>| {
             if !fits(&place, content.size) {
                 return Err(Reply::NotHere);
             }
-            match contents.open_new(pass, file, content).await {
-                Ok(file) => Ok((file, place)),
-                Err(NoNewContent::NotAllowed) => Err(Reply::NotAllowed),
-                Err(NoNewContent::NotHere) => Err(Reply::NotHere),
-            }
+            let file = contents.open_new(pass, file, content).await;
+            Ok((file.map_err(refused)?, place))
         };
         match question {
             Question::Load {
@@ -370,10 +409,26 @@ impl Shelf {
                 let message = ChatMessage::object(message.0);
                 open_new(message, content(&hash, size), start..end).await
             }
-            // Das ist oben schon erledigt.
-            Question::List { .. } | Question::Offer { .. } | Question::OfferAttachment { .. } => {
-                Err(Reply::Unknown)
+            Question::LoadSealed {
+                envelope,
+                hash,
+                size,
+                start,
+                end,
+            } => {
+                let place = start..end;
+                if !fits(&place, size) {
+                    return Err(Reply::NotHere);
+                }
+                let sealed = content(&hash, size);
+                let file = contents.open_sealed(pass, envelope, sealed).await;
+                Ok((file.map_err(refused)?, place))
             }
+            // Das ist oben schon erledigt.
+            Question::List { .. }
+            | Question::Offer { .. }
+            | Question::OfferAttachment { .. }
+            | Question::OfferSealed { .. } => Err(Reply::Unknown),
         }
     }
 
@@ -619,6 +674,117 @@ pub async fn ask_attachment(
     }
 }
 
+/// Fragt nach den Stücken von `sealed`, in denen `plain` liegt. Danach liefert `stream` genau
+/// diese Stücke, siehe [`Pieces`].
+pub async fn ask_sealed(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    envelope: EnvelopeId,
+    sealed: FileContent,
+    key: &ContentKey,
+    plain: &Range<u64>,
+) -> Result<(), LoadError> {
+    let cipher = cipher(key)?;
+    let pieces = pieces(&cipher, plain);
+    let load = Question::LoadSealed {
+        envelope,
+        hash: Hex(sealed.hash),
+        size: sealed.size,
+        start: cipher.sealed(*pieces.start()).start,
+        end: cipher.sealed(*pieces.end()).end,
+    };
+    match question(stream, None, &load).await? {
+        Reply::Found => Ok(()),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Bringt dem PC eine verschlüsselte Datei. `open` liefert sie ab der genannten Stelle.
+/// Danach hat er sie ganz.
+pub async fn give_sealed<R: AsyncRead + Unpin>(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    sealed: FileContent,
+    open: impl AsyncFnOnce(u64) -> Result<Sealing<R>, LoadError>,
+) -> Result<(), LoadError> {
+    let offer = Question::OfferSealed {
+        hash: Hex(sealed.hash),
+        size: sealed.size,
+    };
+    write(stream, &offer).await?;
+    let mut reply = read_reply(stream).await?;
+    if let Reply::Missing { start } = reply
+        && start < sealed.size
+    {
+        let mut sealing = open(start).await?;
+        while let Some(piece) = sealing.next().await? {
+            timeout(PATIENCE, stream.write_all(&piece))
+                .await
+                .map_err(io::Error::from)??;
+        }
+        let flushed = timeout(PATIENCE, stream.flush()).await;
+        flushed.map_err(io::Error::from)??;
+        reply = read_reply(stream).await?;
+    }
+    taken(reply)
+}
+
+/// Hat der PC den angebotenen Inhalt jetzt ganz?
+fn taken(reply: Reply) -> Result<(), LoadError> {
+    match reply {
+        Reply::Noted => Ok(()),
+        Reply::NotAllowed => Err(LoadError::NotAllowed),
+        Reply::NotHere => Err(LoadError::Damaged),
+        Reply::NoSpace => Err(LoadError::NoSpace),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Verschlüsselt eine Datei Stück für Stück.
+///
+/// Mit demselben Schlüssel kommt immer dasselbe heraus. Darum geht es nach einem Abbruch
+/// mittendrin weiter.
+pub struct Sealing<R> {
+    file: R,
+    cipher: FileCipher,
+    number: u32,
+    /// So viel vom ersten Stück ist schon beim PC.
+    skip: usize,
+}
+
+impl<R: AsyncRead + AsyncSeek + Unpin> Sealing<R> {
+    /// Beginnt bei `start`, gezählt im verschlüsselten Inhalt.
+    pub async fn new(mut file: R, key: &ContentKey, start: u64) -> Result<Self, LoadError> {
+        let cipher = cipher(key)?;
+        let number = cipher.piece_at(start);
+        file.seek(SeekFrom::Start(cipher.plain(number).start))
+            .await?;
+        let skip = start.saturating_sub(cipher.sealed(number).start);
+        Ok(Self {
+            file,
+            cipher,
+            number,
+            skip: usize::try_from(skip).unwrap_or(usize::MAX),
+        })
+    }
+}
+
+impl<R: AsyncRead + Unpin> Sealing<R> {
+    /// Das nächste Stück. `None`, wenn alles da ist.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, LoadError> {
+        if self.number == self.cipher.pieces() {
+            return Ok(None);
+        }
+        let plain = self.cipher.plain(self.number);
+        let length = usize::try_from(plain.end - plain.start).unwrap_or_default();
+        let mut piece = vec![0; length];
+        self.file.read_exact(&mut piece).await?;
+        let sealed = self.cipher.seal(self.number, &mut piece);
+        sealed.map_err(|_| LoadError::Damaged)?;
+        piece.drain(..std::mem::take(&mut self.skip).min(piece.len()));
+        self.number += 1;
+        Ok(Some(piece))
+    }
+}
+
 /// Bringt dem PC einen neuen Inhalt für die Dateien oder den Chat eines Projekts. `open`
 /// liefert ihn ab der genannten Stelle. Danach hat ihn der PC ganz.
 pub async fn give<R: AsyncRead + Unpin>(
@@ -652,13 +818,7 @@ pub async fn give<R: AsyncRead + Unpin>(
         send(stream, open(start).await?.take(rest)).await?;
         reply = read_reply(stream).await?;
     }
-    match reply {
-        Reply::Noted => Ok(()),
-        Reply::NotAllowed => Err(LoadError::NotAllowed),
-        Reply::NotHere => Err(LoadError::Damaged),
-        Reply::NoSpace => Err(LoadError::NoSpace),
-        _ => Err(unexpected()),
-    }
+    taken(reply)
 }
 
 /// Sagt dem PC, dass sein Inhalt zu `key` beschädigt ist.
@@ -795,13 +955,20 @@ mod tests {
     use tokio::io::duplex;
 
     use super::*;
-    use crate::{SecretKey, lan_cipher::PIECE};
+    use crate::{
+        SecretKey,
+        lan_cipher::{PIECE, sealed_size},
+    };
 
     const GALA: Id = Id::from_u128(10);
     const PLAN: Id = Id::from_u128(20);
     const ARCHIVE: Id = Id::from_u128(21);
     const FOLDER: Id = Id::from_u128(22);
     const NOW: u64 = 1_000_000;
+    const ENVELOPE: EnvelopeId = EnvelopeId {
+        change: Id::from_u128(30),
+        from_device: Id::from_u128(31),
+    };
     /// Größeres passt nicht auf den PC.
     const ROOM: u64 = 3 * NEW_PART;
 
@@ -883,10 +1050,12 @@ mod tests {
                 Permission::ReadFiles,
                 Permission::WriteFiles,
                 Permission::WriteChat,
+                Permission::WriteDirect,
             ]
             .into_iter()
             .collect(),
             in_projects: BTreeMap::new(),
+            downloads_everywhere: false,
             issued_at: WallTime::from_unix_millis(NOW),
             valid_until: WallTime::from_unix_millis(u64::MAX),
             temp_server: None,
@@ -917,6 +1086,21 @@ mod tests {
             }
             let new = self.new.lock().unwrap();
             let bytes = new.get(&content.hash).ok_or(NoNewContent::NotHere)?;
+            Ok(Cursor::new(bytes.clone()))
+        }
+
+        /// Zu einem Umschlag gehört hier alles, was jemand für Alex' Gerät gebracht hat.
+        async fn open_sealed(
+            &self,
+            pass: &DevicePass,
+            envelope: EnvelopeId,
+            sealed: FileContent,
+        ) -> Result<Self::File, NoNewContent> {
+            if envelope != ENVELOPE || pass.device != secret(2).public().into() {
+                return Err(NoNewContent::NotAllowed);
+            }
+            let new = self.new.lock().unwrap();
+            let bytes = new.get(&sealed.hash).ok_or(NoNewContent::NotHere)?;
             Ok(Cursor::new(bytes.clone()))
         }
 
@@ -1167,6 +1351,92 @@ mod tests {
         assert!(matches!(result, Err(LoadError::NoSpace)), "{result:?}");
     }
 
+    #[tokio::test]
+    async fn sealed_files_reach_the_pc_and_open_only_with_the_key() {
+        for size in [0, 5, PIECE, 2 * PIECE + 9] {
+            let bytes = file(size);
+            let key = direct_key(&bytes);
+            let mut all = Vec::new();
+            let mut sealing = Sealing::new(Cursor::new(&bytes), &key, 0).await.unwrap();
+            while let Some(piece) = sealing.next().await.unwrap() {
+                all.extend(piece);
+            }
+            let sealed = content_of(&all);
+            assert_eq!(Some(sealed.size), sealed_size(size));
+            // Mal kam vorher nichts an, mal ein Teil mitten in einem Stück, mal fast alles.
+            for arrived in [0, all.len() / 3, all.len() - 1] {
+                let contents = OnlyPlan::new(b"");
+                let first = all[..arrived].to_vec();
+                contents.new.lock().unwrap().insert(sealed.hash, first);
+                let loaded = give_and_load_sealed(&pass(2), &contents, sealed, &key, &bytes).await;
+                assert!(loaded.unwrap() == bytes[bytes.len() / 2..], "{size}");
+                assert!(contents.new.lock().unwrap()[&sealed.hash] == all);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sealed_files_need_the_right_to_write_and_an_own_envelope() {
+        let bytes = file(9);
+        let key = direct_key(&bytes);
+        let mut sealing = Sealing::new(Cursor::new(&bytes), &key, 0).await.unwrap();
+        let all = sealing.next().await.unwrap().unwrap();
+        let try_it = async |pass: DevicePass| {
+            let contents = OnlyPlan::new(b"");
+            let result =
+                give_and_load_sealed(&pass, &contents, content_of(&all), &key, &bytes).await;
+            let came = !contents.new.lock().unwrap().is_empty();
+            (matches!(result, Err(LoadError::NotAllowed)), came)
+        };
+        let mut reader = pass(2);
+        reader.permissions = [Permission::ReadDirect].into_iter().collect();
+        assert_eq!(try_it(reader).await, (true, false));
+        // Bringen darf es jedes Gerät, holen nur eines mit Umschlag.
+        assert_eq!(try_it(pass(3)).await, (true, true));
+    }
+
+    fn direct_key(bytes: &[u8]) -> ContentKey {
+        ContentKey {
+            id: Id::from_u128(30),
+            content: content_of(bytes),
+            key: [7; 32],
+            show_only: false,
+        }
+    }
+
+    async fn give_and_load_sealed(
+        pass: &DevicePass,
+        contents: &OnlyPlan,
+        sealed: FileContent,
+        key: &ContentKey,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, LoadError> {
+        let shelf = shelf(NOW);
+        let (mut guest, pc) = duplex(1024);
+        let serving = shelf.serve(pc, pass, contents);
+        let using = async {
+            let sealing = async |start| Sealing::new(Cursor::new(bytes), key, start).await;
+            give_sealed(&mut guest, sealed, sealing).await?;
+            let nothing = async |_| -> Result<Sealing<Cursor<&[u8]>>, _> { panic!("schon da") };
+            give_sealed(&mut guest, sealed, nothing).await?;
+            let plain = key.content.size / 2..key.content.size;
+            let mut part = Vec::new();
+            for _ in 0..2 {
+                ask_sealed(&mut guest, ENVELOPE, sealed, key, &plain).await?;
+                let mut pieces = Pieces::new(&mut guest, key, plain.clone())?;
+                part.clear();
+                while let Some(piece) = pieces.next().await? {
+                    part.extend(piece);
+                }
+            }
+            Ok(part)
+        };
+        tokio::select! {
+            ended = serving => panic!("{ended:?}"),
+            result = using => result,
+        }
+    }
+
     #[test]
     fn form_of_the_messages_does_not_change() {
         let load = Question::Load {
@@ -1233,6 +1503,27 @@ mod tests {
         };
         let json =
             format!(r#"{{"type":"offer_attachment","project":"{id}","hash":"{zeros}","size":9}}"#);
+        assert_eq!(to_json(&offer), json);
+        let load = Question::LoadSealed {
+            envelope: EnvelopeId {
+                change: Id::from_u128(10),
+                from_device: Id::from_u128(10),
+            },
+            hash: Hex([0; 32]),
+            size: 25,
+            start: 1,
+            end: 9,
+        };
+        let json = format!(
+            r#"{{"type":"load_sealed","envelope":{{"change":"{id}","from_device":"{id}"}},"hash":"{zeros}","size":25,"start":1,"end":9}}"#
+        );
+        assert_eq!(to_json(&load), json);
+        assert_eq!(serde_json::from_str::<Question>(&json).unwrap(), load);
+        let offer = Question::OfferSealed {
+            hash: Hex([0; 32]),
+            size: 25,
+        };
+        let json = format!(r#"{{"type":"offer_sealed","hash":"{zeros}","size":25}}"#);
         assert_eq!(to_json(&offer), json);
         for (reply, json) in [
             (

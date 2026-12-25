@@ -40,6 +40,10 @@ pub struct TempServer {
     /// Server gehen. Auch sie nimmt die App mit `add_file_part`.
     #[serde(default)]
     pub chat_files: Vec<String>,
+    /// Konten, an die auch Dateien und Sprachnachrichten direkt über den temporären Server
+    /// gehen. Auch sie nimmt die App mit `add_file_part`.
+    #[serde(default)]
+    pub direct_files: Vec<String>,
     /// Warten neue Dateien, weil auf der Festplatte des temporären Servers kein Platz mehr
     /// ist?
     #[serde(default)]

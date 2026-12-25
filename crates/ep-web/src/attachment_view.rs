@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ep_core::{Attachment, FileName, Id, Permission, Preview};
+use ep_core::{Attachment, ChatTarget, FileName, Id, Permission, Preview};
 use ep_web_store::{OutgoingFile, app, is_desktop_app};
 use js_sys::Array;
 use leptos::{html, prelude::*, task::spawn_local};
@@ -20,6 +20,7 @@ use crate::{
     file_view::{ContentView, Source},
     format::megabytes,
     media::{audio_type, duration},
+    outgoing::project_of,
     rights::may_at,
     session::{Connection, use_session},
     state::app_state,
@@ -44,20 +45,26 @@ struct IsNear(Memo<bool>);
 #[component]
 pub fn AttachmentView(
     message: Id,
-    /// Dort gelten eigene Rechte. Fehlt bei Direktnachrichten.
-    project: Option<Id>,
+    /// In Projekten gelten eigene Rechte.
+    target: ChatTarget,
     number: usize,
     attachment: Attachment,
     /// Kennt der Server die Nachricht noch nicht, liefert er auch die Datei nicht.
     #[prop(into)]
     is_waiting: Signal<bool>,
 ) -> impl IntoView {
-    provide_context(MayDownload(may_at(project, Permission::DownloadFiles)));
+    let may_download = may_at(project_of(target), Permission::DownloadFiles);
+    provide_context(MayDownload(may_download));
     let (state, session) = (app_state(), use_session());
     let is_near = Memo::new(move |_| {
+        // Aus Direktnachrichten gibt der PC Dateien nur zum Herunterladen, denn er kann nicht
+        // hineinsehen.
+        let is_at_pc = || {
+            session.has_chat_files_at_pc(target)
+                && (matches!(target, ChatTarget::Project(_)) || may_download.get())
+        };
         // Älteres hat der temporäre Server nicht.
-        is_waiting.get()
-            && (state.outgoing.is_entered(message) || session.loads_chat_from_pc(project))
+        is_waiting.get() && (state.outgoing.is_entered(message) || is_at_pc())
     });
     provide_context(IsNear(is_near));
     let is_waiting = Signal::derive(move || is_waiting.get() && !is_near.get());

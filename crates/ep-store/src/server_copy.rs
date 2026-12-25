@@ -83,6 +83,8 @@ const NOT_COPIED: &[&str] = &[
     "message_key",
     "message_key_list",
     "envelopes",
+    "envelope_contents",
+    "sealed_contents",
     // Bringt jedes Gerät beim nächsten Abgleich selbst wieder mit. Es ändert sich so
     // oft, dass Server 1 sonst ständig alle Tabellen schicken müsste.
     "chat_reads",

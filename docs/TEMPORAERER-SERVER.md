@@ -83,7 +83,7 @@ Das läuft über den PC: Änderungen in den Projekten, die ein Admin für ihn fe
 | Was | Warum |
 | --- | --- |
 | Freigaben von Dateien | Sie stehen nicht im Verlauf, und ändern kann sie nur der Hauptserver. |
-| Direktnachrichten mit Dateien oder an Personen, für die ein Gerät keinen Schlüssel kennt | Siehe [Direktnachrichten über den PC](#direktnachrichten-über-den-pc). |
+| Direktnachrichten an Personen, für die ein Gerät keinen Schlüssel kennt | Siehe [Direktnachrichten über den PC](#direktnachrichten-über-den-pc). |
 | GDTF-Ablage und Plugins | Sie bestehen aus Dateien. |
 | Entscheidungen zu Konflikten | Welche die erste war, weiß nur der Hauptserver. |
 
@@ -172,7 +172,19 @@ Jede Desktop-App erzeugt neben ihrem Geräteschlüssel (Ed25519, nur zum Untersc
 | der Schlüssel eines von mehreren Geräten | Die anderen Geräte bekommen sie gleich, dieses über den Hauptserver. |
 | die ganze Liste, oder sie ist abgelaufen | wie in der ersten Zeile |
 
-Nachrichten mit Anhang warten ganz auf den Hauptserver, anders als im [Chat der Projekte](#dateien-und-sprachnachrichten-im-chat).
+#### Dateien und Sprachnachrichten
+
+Auch sie bekommt der PC nur verschlüsselt:
+
+1. Die App denkt sich für jede Datei einen zufälligen Schlüssel aus und verschlüsselt sie damit einmal, in Stücken wie bei den [Dateien vom Hauptserver](#wie-die-dateien-auf-dem-pc-geschützt-sind). Hängt dieselbe Datei an einer zweiten Nachricht, bekommt sie dort einen anderen Schlüssel.
+2. Sie bringt nur die verschlüsselte Fassung zum PC. Dafür braucht es „Direktnachrichten schreiben“. Bricht die Verbindung ab, geht es an derselben Stelle weiter.
+3. Erst wenn der PC alle Dateien einer Nachricht hat, bekommt er ihre Umschläge. Darin stehen neben der Nachricht auch die Schlüssel zu ihren Dateien. Außen nennt die App dem PC, welche verschlüsselten Dateien dazugehören.
+4. Das Gerät des Empfängers holt sie, wenn die Person sie ansehen, abspielen oder herunterladen will. Der PC gibt sie nur einem Gerät, für das er einen Umschlag zu dieser Nachricht bekommen hat. Jedes Stück prüft das Gerät beim Entschlüsseln. Hat jemand die Datei am PC verändert, zeigt es sie nicht.
+
+- **Recht zum Herunterladen:** Der PC gibt Dateien aus Direktnachrichten nur an Personen mit „Dateien herunterladen“. Es zählt das allgemeine Recht, nicht das aus einem Projekt. Ohne dieses Recht zeigt der Hauptserver trotzdem Bilder, Videos und Tonaufnahmen. Der PC kann nicht hineinsehen, was er da herausgibt, darum warten in diesem Fall auch sie auf den Hauptserver.
+- **Der PC löscht seine Kopien**, sobald der Hauptserver die Nachricht hat, spätestens nach 14 Tagen. Löscht jemand die Nachricht vorher, erfährt der PC davon nichts und behält die verschlüsselte Datei bis dahin.
+- **Ist auf dem PC kein Platz mehr**, wartet die Nachricht auf dem Gerät, und die App sagt den Grund. Nachrichten ohne Dateien gehen weiter.
+- **Dateien, die der Hauptserver schon hatte**, bevor er ausfiel, hat der PC nicht.
 
 ### Empfangen
 
@@ -194,7 +206,7 @@ Die Nachricht gilt als unbestätigt wie alles, was über den PC kommt. Lehnt der
 - **Zustellen:** Kommt das Zielgerät erst später, wartet der Umschlag. Hat es den Empfang bestätigt, löscht der PC den Inhalt und merkt sich nur noch, dass dieser Umschlag schon da war. Spätestens nach 14 Tagen löscht er beides, auch nach einem Neustart.
 - **Grenzen:** Ein Umschlag ist höchstens 64 KiB groß. Je absendendem Gerät warten höchstens 10.000. Was darüber hinausgeht, wartet auf den Hauptserver.
 - **Datenbank und Protokoll:** Umschläge stehen in einer eigenen Tabelle, nicht im Verlauf. Ins Protokoll kommen weder Inhalt noch Beteiligte.
-- **Die Person am PC** kann selbst Direktnachrichten schreiben und bekommen. Ihre App ist dabei ein Gerät wie jedes andere und verschließt die Nachrichten ebenso, bevor der Teil für den temporären Server sie sieht.
+- **Die Person am PC** kann selbst Direktnachrichten schreiben und bekommen. Ihre App ist dabei ein Gerät wie jedes andere und verschließt die Nachrichten und Dateien ebenso, bevor der Teil für den temporären Server sie sieht.
 
 Die Regeln zum Verschließen und Öffnen stehen in `ep-sync`, `client/envelope.rs` und `client/direct.rs`, die Schlüsselliste in `message_keys.rs`.
 
@@ -204,6 +216,8 @@ Die Regeln zum Verschließen und Öffnen stehen in `ep-sync`, `client/envelope.r
 - wann ein Gerät es abgeholt hat
 - die zufällige Kennung der Änderung, an der er Wiederholungen erkennt
 - ungefähr, wie lang es ist. Die App füllt den Inhalt vor dem Verschlüsseln auf 1.024 Byte auf, größere auf die nächste Verdopplung. Eine Löschung sieht deshalb aus wie eine kurze Nachricht.
+- wie viele Dateien an einer Nachricht hängen, wie groß jede ist und welches Gerät sie wann holt. Namen, Art und Inhalt kennt er nicht.
+- die Prüfsumme des Eintrags, wenn Dateien daran hängen. Dieselbe nennt ihm später der Hauptserver, dann kann er sie löschen. Aus ihr lässt sich nichts ablesen, denn im Eintrag stecken zufällige Kennungen.
 
 Er kann Umschläge zurückhalten oder löschen. Dann kommen die Nachrichten erst über den Hauptserver an. Lesen, ändern, vertauschen oder erfinden kann er sie nicht.
 
@@ -230,11 +244,12 @@ Verschlossen wird mit **HPKE** nach [RFC 9180](https://www.rfc-editor.org/rfc/rf
 | Verfahren | DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305, Modus „Base“ |
 | `info` | fester Text mit Zweck und Version |
 | `aad` | Kennung der Änderung, Gerät und Konto des Absenders, Konto des Empfängers, Gerät, für das der Umschlag ist |
-| Inhalt | der unterschriebene Eintrag, danach aufgefüllt |
+| Inhalt | der unterschriebene Eintrag, dann die Schlüssel zu seinen Dateien, danach aufgefüllt |
+| Dateien | ChaCha20-Poly1305 in Stücken von 64 KiB (STREAM), je Datei und Nachricht ein eigener zufälliger Schlüssel, siehe `lan_cipher.rs` |
 
 - **Wer der Absender ist**, beweist nicht HPKE, sondern die Unterschrift im Eintrag. Der Modus „Base“ genügt deshalb.
 - **Wiederholungen** erkennt HPKE nicht. Dafür gibt es die Kennung der Änderung, siehe [Empfangen](#empfangen).
-- **Jeder Umschlag enthält die ganze Nachricht.** Ein gemeinsamer Schlüssel für alle Geräte sparte Platz, wäre aber ein eigenes Verfahren. Nachrichten sind höchstens 4.000 Zeichen lang.
+- **Jeder Umschlag enthält die ganze Nachricht.** Ein gemeinsamer Schlüssel für alle Geräte sparte Platz, wäre aber ein eigenes Verfahren. Nachrichten sind höchstens 4.000 Zeichen lang. Nur Dateien liegen einmal für alle auf dem PC, ihr Schlüssel steckt in jedem Umschlag.
 - **Neuere Verfahren:** In der Liste steht an jedem Schlüssel eine Nummer für das Verfahren. Kennt eine App sie nicht, behandelt sie den Schlüssel wie einen fehlenden. So lässt sich später eins ergänzen, das auch künftigen Quantencomputern standhält. Dafür gibt es bisher nur Entwürfe, darum ist es jetzt nicht dabei.
 
 **Bibliothek:** [`hpke`](https://crates.io/crates/hpke) 0.15.3 vom Dezember 2026, Lizenz MIT oder Apache 2.0, reines Rust. Sie steckt über `age` (Backups) schon in unserer `Cargo.lock`. Nötig sind nur `alloc`, `getrandom`, `x25519` und `chacha`. Eine bezahlte Prüfung gab es laut ihren Autoren nicht, Cloudflare hat Version 0.8 selbst geprüft und keine Sicherheitslücke gefunden. Ein Test prüft sie zusätzlich gegen einen Testwert aus RFC 9180.
@@ -243,6 +258,8 @@ Verschlossen wird mit **HPKE** nach [RFC 9180](https://www.rfc-editor.org/rfc/rf
 
 - **Hauptserver ohne `/api/message-keys`:** Es gibt keine Liste, Direktnachrichten warten wie bisher.
 - **Beitritt:** Umschläge und Empfangsbestätigungen sind neue Nachrichten im [Protokoll](#protokoll). Sie gehen nur an Gegenüber ab Version 7 des Beitritts. Alles andere gleicht mit älteren Apps weiter ab. Hat der PC noch eine ältere App, warten neue Dateien auf den Hauptserver, und die Oberfläche sagt es.
+- **Dateien** in Direktnachrichten gehen ab Version 11 des Beitritts. Nimmt der PC noch keine, warten Nachrichten damit auf den Hauptserver. Hat nur der Empfänger eine ältere App, bekommt er die Nachricht gleich und ihre Dateien vom Hauptserver.
+- **Hauptserver, die „Dateien herunterladen“ noch nicht allgemein in den Ausweis schreiben:** Nachrichten mit Dateien kommen an, die Dateien gibt der PC aber nicht heraus.
 - **Ausweis und seine Anfrage** bleiben unverändert, denn ältere Server lehnen unbekannte Angaben in der Anfrage ab.
 
 ### Was die Tests zeigen
@@ -252,6 +269,8 @@ Verschlossen wird mit **HPKE** nach [RFC 9180](https://www.rfc-editor.org/rfc/rf
 - Eine Nachricht von jemandem mit „Direktnachrichten schreiben“, aber ohne „Direktnachrichten lesen“ kommt an. Das eigene zweite Gerät bekommt sie nicht.
 - Veränderte, vertauschte, falsch adressierte und wiederholte Umschläge bewirken nichts. Ein vom PC genannter Schlüssel und eine Liste mit fremder Unterschrift oder nach Ablauf zählen nicht.
 - Fehlt ein Schlüssel oder ein Recht, wartet die Nachricht, und die App sagt es.
+- Dateien kommen beim Empfänger an, auch wenn der Verfasser am PC sitzt oder die App mittendrin schließt. Danach hat der Hauptserver jede Nachricht genau einmal, und auf dem PC liegt nichts mehr.
+- Weder Inhalt noch Name einer Datei steht irgendwo auf dem PC. Ohne Umschlag oder ohne „Dateien herunterladen“ gibt er nichts heraus, und eine veränderte Datei fällt auf.
 - Nach Abmelden und Sperren fehlt das Gerät in der nächsten Liste.
 - Eine App mit älterer Version gleicht weiter ab.
 
@@ -489,9 +508,10 @@ Lehnt der Hauptserver den Eintrag ab, verschwindet er [auf allen anderen Geräte
 | --- | --- |
 | Dateien vom Hauptserver | verschlüsselt. Den Schlüssel hat der PC nicht, außer die Person dort darf die Datei selbst sehen. |
 | Namen und Ordner, die sie nicht sehen darf | gar nicht. Zu sehen sind nur Zahl und Größe der Dateien und zufällige Kennungen. |
-| Was während eines Ausfalls dazukommt, auch im Chat | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
+| Was während eines Ausfalls in Projekten und ihrem Chat dazukommt | **nicht verschlüsselt**, mit Namen und Inhalt. Die Oberfläche zeigt es der Person nicht, wenn sie es nicht sehen darf. |
+| Dateien aus [Direktnachrichten](#direktnachrichten-über-den-pc) | verschlüsselt. Den Schlüssel hat der PC nicht, außer die Person dort hat die Nachricht geschrieben oder bekommen. |
 
-Das Letzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich. Lässt ein neuer Inhalt auf der Festplatte weniger Platz als die Reserve übrig, nimmt er ihn nicht an, und die Datei wartet auf den Hauptserver.
+Das Vorletzte ist wie beim [Chat der Projekte](#chat-der-projekte): Ohne Hauptserver kann niemand einen Schlüssel an alle verteilen, die eine neue Datei sehen dürfen. Der PC löscht den Inhalt, sobald sein Hauptserver darüber entschieden hat, spätestens nach 14 Tagen, und die Einträge mit dem nächsten Abgleich. Lässt ein neuer Inhalt auf der Festplatte weniger Platz als die Reserve übrig, nimmt er ihn nicht an, und die Datei wartet auf den Hauptserver.
 
 Unter macOS und Linux darf nur das eigene Benutzerkonto den Ordner lesen, unter Windows schützt ihn der Ordner des Benutzers. Ist der PC nicht mehr festgelegt, oder meldet sich sein Konto ab, löscht die App alle diese Dateien. Einträge, die der Hauptserver noch nicht kennt, etwa weil das Gerät des Verfassers noch fehlt, bleiben gespeichert. Die App zeigt sie ihrer Person auch dann nicht, wenn sie sie nicht sehen darf.
 

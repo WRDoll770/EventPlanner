@@ -117,6 +117,10 @@ struct PassText {
     permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     in_projects: BTreeMap<IdText, Vec<String>>,
+    /// Ältere Server sagen es nicht. Dann gibt der PC keine Dateien aus Direktnachrichten
+    /// heraus.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    downloads_everywhere: bool,
     issued_at: u64,
     valid_until: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,6 +234,7 @@ impl From<&DevicePass> for PassText {
             is_admin,
             permissions,
             in_projects,
+            downloads_everywhere,
             issued_at,
             valid_until,
             temp_server,
@@ -244,6 +249,7 @@ impl From<&DevicePass> for PassText {
                 .iter()
                 .map(|(project, permissions)| (IdText(*project), codes(*permissions)))
                 .collect(),
+            downloads_everywhere: *downloads_everywhere,
             issued_at: issued_at.as_unix_millis(),
             valid_until: valid_until.as_unix_millis(),
             temp_server: temp_server.as_ref().map(|pc| PcText {
@@ -268,6 +274,7 @@ impl PassText {
                 .iter()
                 .map(|(project, codes)| (project.0, read_codes(codes)))
                 .collect(),
+            downloads_everywhere: self.downloads_everywhere,
             issued_at: WallTime::from_unix_millis(self.issued_at),
             valid_until: WallTime::from_unix_millis(self.valid_until),
             temp_server: self.temp_server.map(|pc| TempServerPc {
@@ -439,6 +446,7 @@ mod tests {
         pass.device = ep_core::PublicKey([1; 32]);
         pass.permissions = [Permission::EditWiki].into_iter().collect();
         pass.in_projects.clear();
+        pass.downloads_everywhere = false;
         let without_card = |pass: &DevicePass| to_json(&PassText::from(pass));
         assert_eq!(
             without_card(&pass),
@@ -458,8 +466,13 @@ mod tests {
             ",\"in_projects\":{{\"{}\":[\"read_projects\"]}},",
             Id::from_u128(10)
         );
+        pass.downloads_everywhere = true;
         let content = without_card(&pass);
         assert!(content.contains(&in_projects), "{content}");
+        assert!(
+            content.contains("},\"downloads_everywhere\":true,"),
+            "{content}"
+        );
         // Ein Ausweis von einem Server, der noch keine Karten kennt, gilt weiter.
         let old = SignedPass {
             signature: key(1).sign(&pass_bytes(&content)),

@@ -42,8 +42,8 @@ use ep_sync::{
         trusted_servers,
     },
     join::{
-        Answer, CHAT_FILES_VERSION, CHAT_VERSION, DIRECT_MESSAGES_VERSION, FILE_CHANGES_VERSION,
-        FILES_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
+        Answer, CHAT_FILES_VERSION, CHAT_VERSION, DIRECT_FILES_VERSION, DIRECT_MESSAGES_VERSION,
+        FILE_CHANGES_VERSION, FILES_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
     },
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
     lan_transfer::Shelf,
@@ -116,6 +116,8 @@ pub struct TempServerOverview {
     pub new_files: Vec<Id>,
     /// Projekte, in deren Chat jetzt auch Dateien und Sprachnachrichten über ihn gehen.
     pub chat_files: BTreeSet<Id>,
+    /// Konten, an die jetzt auch Dateien und Sprachnachrichten direkt über ihn gehen.
+    pub direct_files: BTreeSet<Id>,
     /// Warten neue Dateien, weil auf der Festplatte des PCs kein Platz mehr ist?
     pub is_pc_full: bool,
 }
@@ -149,6 +151,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             files: overview.files.iter().map(Id::to_string).collect(),
             new_files: overview.new_files.iter().map(Id::to_string).collect(),
             chat_files: overview.chat_files.iter().map(Id::to_string).collect(),
+            direct_files: overview.direct_files.iter().map(Id::to_string).collect(),
             is_pc_full: overview.is_pc_full,
         }
     }
@@ -284,6 +287,11 @@ impl TempServer {
             },
             chats: helping.chats,
             has_material_and_wiki: helping.has_material_and_wiki,
+            direct_files: if self.lan_files.takes_direct_files() {
+                helping.direct_messages.clone()
+            } else {
+                BTreeSet::new()
+            },
             direct_messages: helping.direct_messages,
             files: self.lan_files.projects(),
             new_files: self.lan_files.changing_projects(),
@@ -411,13 +419,15 @@ impl AtPc<'_> {
     /// Was ab jetzt außer den Projekten über den temporären Server geht. Ein PC mit einer
     /// älteren `version` gibt weniger weiter. Dateien kommen aus `source`.
     async fn set_shared(&self, lan: &Lan, version: u32, source: Source) {
-        let direct_messages = match &lan.direct {
+        let key_list = match &lan.direct {
             // Klappt das Lesen nicht, heißt es nur, dass sie auf den Hauptserver warten.
             Some(direct) => direct.key_list(&lan.store).await.ok().flatten(),
             None => None,
         };
+        let direct_messages = key_list.map(|list| list.readers()).unwrap_or_default();
         let pc = &lan.pc;
-        let has_files = version >= FILES_VERSION && !pc.projects.is_empty();
+        let has_direct_files = version >= DIRECT_FILES_VERSION && !direct_messages.is_empty();
+        let has_files = version >= FILES_VERSION && !pc.projects.is_empty() || has_direct_files;
         self.runner
             .lan_files
             .set_source(has_files.then_some(source));
@@ -427,9 +437,7 @@ impl AtPc<'_> {
             }
             helping.has_material_and_wiki =
                 version >= MATERIAL_AND_WIKI_VERSION && !pc.projects.is_empty();
-            helping.direct_messages = direct_messages
-                .map(|list| list.readers())
-                .unwrap_or_default();
+            helping.direct_messages = direct_messages;
         });
     }
 
@@ -752,6 +760,7 @@ impl Runner {
             account: self.account,
             servers: servers.clone(),
             now: Arc::new(move || corrected_time(&main_server)),
+            given: Some(self.lan_files.given()),
         };
         let lan = Lan {
             store: self.store.clone(),
@@ -831,7 +840,9 @@ impl Runner {
             lan: lan.clone(),
         });
         let here = Source::Here(Arc::clone(&contents));
-        at_pc.set_shared(&lan, CHAT_FILES_VERSION, here).await;
+        at_pc
+            .set_shared(&lan, DIRECT_FILES_VERSION, here.clone())
+            .await;
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
         let mut changes = revision.subscribe();
@@ -865,6 +876,8 @@ impl Runner {
         let mut website = std::pin::pin!(website);
         let mut own_shares = std::pin::pin!(self.shares.host(pass.may_share_temporarily()));
         let mut own_messages = std::pin::pin!(exchange_own(&lan, pass, &revision));
+        let direct = lan.direct.as_ref();
+        let mut giving = std::pin::pin!(self.lan_files.give_new(&here, &lan.pc.projects, direct));
         self.set(TempServerState::Hosting);
         loop {
             tokio::select! {
@@ -917,6 +930,7 @@ impl Runner {
                 never = &mut website, if may_let_browsers_in => match never {},
                 never = &mut own_shares => match never {},
                 never = &mut own_messages => match never {},
+                never = &mut giving => match never {},
             }
         }
     }
@@ -1195,10 +1209,13 @@ impl Runner {
             servers: door.servers.to_vec(),
             takes_changes: lan.files.is_some(),
             takes_attachments: lan.files.is_some() && version >= CHAT_FILES_VERSION,
+            takes_direct_files: lan.direct.is_some() && version >= DIRECT_FILES_VERSION,
         });
         let source = Source::Pc(Arc::clone(&pc));
-        at_pc.set_shared(&lan, version, source).await;
-        let mut giving = std::pin::pin!(self.lan_files.give_new(&pc, &lan.pc.projects));
+        at_pc.set_shared(&lan, version, source.clone()).await;
+        let direct = lan.direct.as_ref();
+        let giving = self.lan_files.give_new(&source, &lan.pc.projects, direct);
+        let mut giving = std::pin::pin!(giving);
         self.set(state);
         self.set_nearness(Nearness::Connected);
         let (reports, outgoing) = mpsc::channel(TALK_AHEAD);
@@ -1416,6 +1433,11 @@ fn carry_or_refuse(
 fn for_version(mut lan: Lan, version: u32) -> Lan {
     if version < DIRECT_MESSAGES_VERSION {
         lan.direct = None;
+    }
+    if version < DIRECT_FILES_VERSION
+        && let Some(direct) = &mut lan.direct
+    {
+        direct.given = None;
     }
     if version < FILE_CHANGES_VERSION {
         lan.files = None;

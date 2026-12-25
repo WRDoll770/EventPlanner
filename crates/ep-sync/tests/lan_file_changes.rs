@@ -96,6 +96,7 @@ impl Guest {
             is_admin: false,
             permissions: permissions.iter().copied().collect(),
             in_projects: BTreeMap::new(),
+            downloads_everywhere: false,
             issued_at: NOW,
             valid_until: LanAccess::end(NOW),
             temp_server: Some(pc.clone()),

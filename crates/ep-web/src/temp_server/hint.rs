@@ -96,6 +96,7 @@ fn Meaning() -> impl IntoView {
     let has_files = Memo::new(move |_| !session.temp_server.read().files.is_empty());
     let has_new_files = Memo::new(move |_| !session.temp_server.read().new_files.is_empty());
     let has_chat_files = Memo::new(move |_| !session.temp_server.read().chat_files.is_empty());
+    let has_direct_files = Memo::new(move |_| !session.temp_server.read().direct_files.is_empty());
     let shared = move || {
         if has_material_and_wiki.get() {
             "Was du in den Projekten, im Material und im Wiki änderst und im Chat der Projekte \
@@ -111,11 +112,18 @@ fn Meaning() -> impl IntoView {
         }
     };
     let direct = move || {
-        has_direct_messages.get().then_some(
+        if has_direct_files.get() {
+            "Direktnachrichten kommen auch an, auch mit Dateien und Sprachnachrichten. Sie sind so \
+             verschlüsselt, dass der PC sie nicht lesen kann. Die Dateien darin öffnet hier nur, \
+             wer Dateien herunterladen darf. Unter jeder Nachricht steht, wenn sie erst über den \
+             Hauptserver ankommt. "
+        } else if has_direct_messages.get() {
             "Direktnachrichten kommen auch an und sind so verschlüsselt, dass der PC sie nicht \
              lesen kann. Unter jeder Nachricht steht, wenn sie erst über den Hauptserver \
-             ankommt. ",
-        )
+             ankommt. "
+        } else {
+            ""
+        }
     };
     let files = move || {
         if has_chat_files.get() {
@@ -133,7 +141,11 @@ fn Meaning() -> impl IntoView {
         }
     };
     let kept = move || {
-        if has_chat_files.get() {
+        if has_chat_files.get() && has_direct_files.get() {
+            "Andere Projekte, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten bleiben bis \
+             dahin auf diesem Rechner. Ältere Dateien im Chat gibt es erst wieder vom \
+             Hauptserver."
+        } else if has_chat_files.get() {
             "Andere Projekte, GDTF-Ablage, Plugins und Entscheidungen zu Konflikten bleiben bis \
              dahin auf diesem Rechner, auch Direktnachrichten mit Dateien. Ältere Dateien im \
              Chat gibt es erst wieder vom Hauptserver."

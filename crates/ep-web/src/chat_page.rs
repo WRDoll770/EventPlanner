@@ -308,10 +308,7 @@ pub fn ChatView(chat: ChatTarget) -> impl IntoView {
         ChatTarget::Project(_) => Area::ProjectChat,
         ChatTarget::Person(_) => Area::DirectMessages,
     };
-    let project = match chat {
-        ChatTarget::Project(project) => Some(project),
-        ChatTarget::Person(_) => None,
-    };
+    let project = project_of(chat);
     let (may_read, may_write) = (may_at(project, area.read()), may_at(project, area.write()));
     let limit = RwSignal::new(PAGE);
     let messages = Memo::new(move |_| {
@@ -491,10 +488,12 @@ fn local_way(temp_server: &TempServer, target: ChatTarget, has_files: bool) -> L
                 LocalWay::Goes
             }
         }
-        ChatTarget::Person(person)
-            if !has_files && temp_server.direct_messages.contains(&person.to_string()) =>
-        {
-            LocalWay::Goes
+        ChatTarget::Person(person) if temp_server.direct_messages.contains(&person.to_string()) => {
+            if has_files && !temp_server.direct_files.contains(&person.to_string()) {
+                LocalWay::Waits
+            } else {
+                LocalWay::Goes
+            }
         }
         ChatTarget::Person(_) if is_used => LocalWay::Waits,
         _ => LocalWay::Absent,
@@ -522,10 +521,6 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
         move || may_write.get() && message.may_delete(me, is_admin.get())
     };
     let (target, has_files) = (message.target, !message.attachments.is_empty());
-    let project = match target {
-        ChatTarget::Project(project) => Some(project),
-        ChatTarget::Person(_) => None,
-    };
     let session = use_session();
     let local_way = Memo::new(move |_| {
         session
@@ -549,7 +544,7 @@ fn Message(message: ChatMessage, me: Id) -> impl IntoView {
     let files: Vec<_> = (0..)
         .zip(message.attachments.clone())
         .map(|(number, attachment)| {
-            view! { <AttachmentView message=message.id project number attachment is_waiting /> }
+            view! { <AttachmentView message=message.id target number attachment is_waiting /> }
         })
         .collect();
     let label = format!("Löschen: {}", excerpt(&summary(&message)));
@@ -592,7 +587,7 @@ fn Unsent(id: Id) -> impl IntoView {
     })?;
     let label = format!("Verwerfen: {}", excerpt(&outgoing_summary(&message)));
     let largest = largest_file(&message);
-    let project = project_of(message.target);
+    let target = message.target;
     let files: Vec<_> = message
         .files
         .into_iter()
@@ -613,7 +608,7 @@ fn Unsent(id: Id) -> impl IntoView {
             format!("Wird gesendet, {:.0} %", (share * 100.0).floor())
         } else if session.is_provisional.get() {
             "Wird gesendet, sobald Server 1 wieder da ist.".to_owned()
-        } else if session.can_load(largest) || session.sends_chat_to_pc(project, largest) {
+        } else if session.can_load(largest) || session.sends_chat_to_pc(target, largest) {
             "Wird gleich gesendet.".to_owned()
         } else if let Some(reason) = session.too_large(largest) {
             reason
@@ -663,7 +658,10 @@ mod tests {
         let person = ChatTarget::Person;
         assert_eq!(local_way(&server, person(alex), false), LocalWay::Goes);
         assert_eq!(local_way(&server, person(alex), true), LocalWay::Waits);
+        server.direct_files = vec![alex.to_string()];
+        assert_eq!(local_way(&server, person(alex), true), LocalWay::Goes);
         assert_eq!(local_way(&server, person(zoe), false), LocalWay::Waits);
+        assert_eq!(local_way(&server, person(zoe), true), LocalWay::Waits);
         let project = ChatTarget::Project;
         assert_eq!(local_way(&server, project(gala), false), LocalWay::Goes);
         assert_eq!(local_way(&server, project(gala), true), LocalWay::Goes);
