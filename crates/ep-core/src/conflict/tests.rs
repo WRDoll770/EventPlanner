@@ -951,6 +951,35 @@ fn nobody_without_the_right_skips_an_ineffective_restore() {
     }
 }
 
+/// Wer löscht und alles kennt, wird nicht nach einem alten Wiederherstellen
+/// gefragt, dessen spätere Löschung schon abgewählt wurde.
+#[test]
+fn restoring_before_a_rejected_deletion_is_not_asked_about_again() {
+    let mut server = Device::new(id(0));
+    let (mut admin, mut other) = (Device::new(ADMIN), Device::new(OTHER_ADMIN));
+    admin.write(1, 0, title("a"));
+    other.write(2, 1, Action::Restore);
+    other.write(3, 2, Action::Delete);
+    other.sync(&mut server);
+    admin.sync(&mut server);
+    let decision = admin.decide_one(&Answer::KeepMine);
+    assert_eq!(decision.choice.contenders, BTreeSet::from([id(1), id(3)]));
+    assert_eq!(server.accept(&decision), Ok(()));
+
+    let mut user = Device::new(USER);
+    user.sync(&mut server);
+    user.write(4, 9, Action::Delete);
+    user.sync(&mut server);
+    assert_eq!(server.deletion(), (true, vec![]));
+
+    // Die Admin ändert noch etwas, ohne davon zu wissen. Zur Wahl stehen nur
+    // ihre Änderung und die neue Löschung.
+    admin.decisions = server.decisions.clone();
+    admin.write(5, 10, title("b"));
+    admin.sync(&mut server);
+    assert_eq!(server.deletion(), (false, vec![id(5), id(4)]));
+}
+
 #[test]
 fn state_lists_all_objects_and_unknown_ones_are_none() {
     let (server, _) = offline(&[(ADMIN, title("a")), (USER, title("b"))]);
