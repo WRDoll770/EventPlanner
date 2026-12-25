@@ -1268,7 +1268,20 @@ async fn zoe_wants_a_film() {
     let opened = alex.uplink().opened();
     zoe.upload(small).await.unwrap();
     assert_eq!(alex.uplink().opened(), opened);
-    let kept = pc.backend.offline_files(0).await.unwrap().files;
+    // Der PC ist hier selbst der temporäre Server und schaut immer wieder kurz in seinem
+    // eigenen Bestand nach. So lange heißt es „lädt“, auch wenn nichts ankommt.
+    let has_tried = async {
+        let mut seen = 0;
+        loop {
+            let kept = pc.backend.offline_files(seen).await.unwrap();
+            let mut files = kept.files.iter();
+            if !files.any(|file| matches!(file.state, OfflineState::Loading(_))) {
+                return kept.files;
+            }
+            seen = kept.version;
+        }
+    };
+    let kept = tokio::time::timeout(PATIENCE, has_tried).await.unwrap();
     assert_eq!(kept.len(), 1);
     assert_eq!(
         (kept[0].has_copy, &kept[0].state),
