@@ -34,6 +34,8 @@ async function createRole(page, name, permissions) {
 
 /** Schaltet ein Recht und wartet, bis der Server es bestätigt hat. */
 async function turn(where, permission, enabled) {
+  // Speichert die Seite noch etwas anderes, übergeht sie den Klick.
+  await where.locator('input[aria-busy="true"]').first().waitFor({ state: "detached" });
   await where.getByRole("checkbox", { name: permission }).setChecked(enabled);
   await where.locator('input[aria-busy="true"]').first().waitFor({ state: "detached" });
 }
