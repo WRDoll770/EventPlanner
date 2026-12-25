@@ -3,14 +3,14 @@
 
 use std::time::Duration;
 
-use ep_core::{Id, PublicKey, Signature, WallTime};
+use ep_core::{FileContent, Id, PublicKey, Signature, WallTime};
 use sqlx::Row;
 
 use crate::{
     Store, StoreError, TokenHash,
     accounts::{millis, read_id, read_token},
     encoding::id_blob,
-    sync::read_key,
+    sync::{read_key, to_sql},
 };
 
 /// So lange bewahrt der PC Umschläge höchstens auf, wie ein Ausweis gilt.
@@ -35,6 +35,16 @@ pub struct SealedMessage {
     pub to: Id,
     /// Für welches Gerät und mit welchem Inhalt.
     pub parts: Vec<(Id, Vec<u8>)>,
+    pub files: Option<SealedFiles>,
+}
+
+/// Die verschlüsselten Dateien zu einer Nachricht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealedFiles {
+    /// Verschlüsselt, so wie sie auf dem PC liegen.
+    pub contents: Vec<FileContent>,
+    /// Prüfsumme des Eintrags wie in [`crate::WithheldPlace::entry`].
+    pub entry: [u8; 32],
 }
 
 /// Ein Umschlag für ein Gerät.
@@ -254,6 +264,22 @@ impl Store {
                 if written.rows_affected() > 0 {
                     waiting += 1;
                     has_new = true;
+                }
+            }
+            if let Some(files) = &message.files {
+                for content in &files.contents {
+                    let written = sqlx::query(
+                        "INSERT INTO envelope_contents (change, from_device, hash, size, entry)
+                         VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                    )
+                    .bind(id_blob(message.change))
+                    .bind(id_blob(from_device))
+                    .bind(content.hash.as_slice())
+                    .bind(to_sql(content.size))
+                    .bind(files.entry.as_slice())
+                    .execute(&mut *write)
+                    .await?;
+                    has_new |= written.rows_affected() > 0;
                 }
             }
             results.push(true);
@@ -478,6 +504,7 @@ mod tests {
             change: Id::from_u128(change),
             to: KIM,
             parts: devices.iter().map(|one| (*one, vec![7; 10])).collect(),
+            files: None,
         }
     }
 

@@ -140,6 +140,7 @@ mod tests {
             files: Vec::new(),
             new_files: Vec::new(),
             chat_files: Vec::new(),
+            direct_files: Vec::new(),
             is_pc_full: false,
         }
     }

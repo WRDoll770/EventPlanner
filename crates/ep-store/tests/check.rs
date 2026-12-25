@@ -47,6 +47,8 @@ const NOT_CHECKED: &[&str] = &[
     "message_key",
     "message_key_list",
     "envelopes",
+    "envelope_contents",
+    "sealed_contents",
 ];
 
 /// Tabelle, Schaden und ein Teil der erwarteten Meldung.

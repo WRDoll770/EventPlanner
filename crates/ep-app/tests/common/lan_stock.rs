@@ -8,6 +8,7 @@ use ep_core::{
     Action, Attachment, ChatMessage, ChatTarget, FileContent, FileName, FileNode, NodeKind,
     ObjectRef,
 };
+use ep_sync::lan_transfer::LoadError;
 
 use super::*;
 
@@ -135,6 +136,10 @@ fn assert_nowhere(folder: &std::path::Path, secret: &str) {
         let path = entry.unwrap().path();
         if path.is_dir() {
             assert_nowhere(&path, secret);
+            continue;
+        }
+        // Darin steht nur, wo SQLite was findet, und Windows sperrt sie.
+        if path.to_string_lossy().ends_with("-shm") {
             continue;
         }
         let bytes = fs::read(&path).unwrap();
@@ -647,6 +652,11 @@ impl App {
     /// Schreibt in den Chat der Gala, so wie die Oberfläche: erst die Dateien, dann die
     /// Nachricht.
     async fn send_files(&self, id: u128, files: &[(&str, &[u8])]) -> Id {
+        self.send_files_to(ChatTarget::Project(GALA), id, files)
+            .await
+    }
+
+    async fn send_files_to(&self, target: ChatTarget, id: u128, files: &[(&str, &[u8])]) -> Id {
         let mut attachments = Vec::new();
         for (name, bytes) in files {
             attachments.push(Attachment {
@@ -656,7 +666,7 @@ impl App {
             });
         }
         let id = Id::from_u128(id);
-        let action = ChatMessage::create(ChatTarget::Project(GALA), "", &attachments).unwrap();
+        let action = ChatMessage::create(target, "", &attachments).unwrap();
         self.create(ChatMessage::object(id), vec![action]).await;
         id
     }
@@ -694,31 +704,41 @@ const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\nGeheimes Bild";
 /// Eine Halle mit Alex am PC, der den Chat nicht lesen darf, und mit Zoe, die alles darf.
 /// Max darf nichts herunterladen, und Eva schreibt nur.
 async fn chat_hall(reserve: u64) -> (Hall, [App; 3]) {
-    let mut hall = Hall::new().await;
-    let mut guests = Vec::new();
-    for (name, rights) in [
+    let guests = [
         (
             "Zoe",
             &["read_projects", "read_chat", "write_chat", "download_files"][..],
         ),
         ("Max", &["read_projects", "read_chat"]),
         ("Eva", &["read_projects", "write_chat", "download_files"]),
-    ] {
-        let body = json!({ "name": name, "password": PASSWORD });
-        hall.kim.send("POST", "api/accounts", body).await;
-        let guest = App::new(&hall.server.address, &hall.alex.cable, TIMES).await;
-        let guest = guest.sign_in(name).await;
-        grant(&hall.kim, &guest, rights).await;
-        guests.push(guest.restart().await);
+    ];
+    Hall::new().await.with_guests(guests, reserve).await
+}
+
+impl Hall {
+    /// Danach kennen alle ihre Rechte und den PC.
+    async fn with_guests<const N: usize>(
+        mut self,
+        guests: [(&str, &[&str]); N],
+        reserve: u64,
+    ) -> (Self, [App; N]) {
+        let mut apps = Vec::new();
+        for (name, rights) in guests {
+            let body = json!({ "name": name, "password": PASSWORD });
+            self.kim.send("POST", "api/accounts", body).await;
+            let guest = App::new(&self.server.address, &self.alex.cable, TIMES).await;
+            let guest = guest.sign_in(name).await;
+            grant(&self.kim, &guest, rights).await;
+            apps.push(guest.restart().await);
+        }
+        self.alex = self.alex.restart_with_reserve(reserve).await;
+        self.kim = self.kim.restart().await;
+        for app in apps.iter().chain([&self.alex, &self.kim]) {
+            app.until_online().await;
+            app.until_pass_names_a_pc().await;
+        }
+        (self, apps.try_into().ok().unwrap())
     }
-    hall.alex = hall.alex.restart_with_reserve(reserve).await;
-    hall.kim = hall.kim.restart().await;
-    let guests: [App; 3] = guests.try_into().ok().unwrap();
-    for app in guests.iter().chain([&hall.alex, &hall.kim]) {
-        app.until_online().await;
-        app.until_pass_names_a_pc().await;
-    }
-    (hall, guests)
 }
 
 /// Danach steht jede Nachricht genau einmal am Hauptserver, und der PC hat keine Kopie mehr.
@@ -1050,4 +1070,244 @@ async fn knowing_a_hash_does_not_open_a_new_file() {
     kim.until_status(TempServerState::Connected).await;
     kim.until_takes_chat_files().await;
     assert_open().await;
+}
+
+const DIRECT: [&str; 2] = ["read_direct", "write_direct"];
+const DIRECT_AND_FILES: [&str; 3] = ["read_direct", "write_direct", "download_files"];
+
+/// Eine Halle mit Alex am PC. Eva fehlt „Dateien herunterladen“.
+async fn direct_hall(reserve: u64) -> (Hall, [App; 3]) {
+    let guests = [
+        ("Zoe", &DIRECT[..]),
+        ("Max", &DIRECT_AND_FILES[..]),
+        ("Eva", &DIRECT[..]),
+    ];
+    Hall::new().await.with_guests(guests, reserve).await
+}
+
+impl App {
+    fn person(&self) -> ChatTarget {
+        ChatTarget::Person(self.account.unwrap())
+    }
+
+    /// Wartet, bis die Oberfläche Dateien an so viele Konten anbietet.
+    async fn until_sends_direct_files(&self, readers: usize) {
+        let takes = async |overview: &Overview| match &overview.place {
+            Place::SignedIn { temp_server, .. } => temp_server.direct_files.len() == readers,
+            _ => false,
+        };
+        self.until("Dateien in Direktnachrichten", takes).await;
+    }
+
+    async fn load(&self, message: Id, number: usize) -> Result<Vec<u8>, AppError> {
+        self.backend.attachment(message, number).await
+    }
+
+    /// Verändert alles, was andere gebracht haben.
+    fn damage_new_files(&self) {
+        let folder = format!("neue-dateien-{}", self.account.unwrap());
+        let mut folders = vec![self.folder.path().join(folder).join("contents")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let mut bytes = fs::read(&path).unwrap();
+                    bytes[0] ^= 1;
+                    fs::remove_file(&path).unwrap();
+                    fs::write(&path, bytes).unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Danach steht jede Nachricht genau einmal am Hauptserver, und der PC hat keine Kopie mehr.
+#[tokio::test]
+async fn files_in_direct_messages_pass_a_pc_that_cannot_open_them() {
+    let (hall, [zoe, max, eva]) = direct_hall(0).await;
+    let Hall {
+        server,
+        data,
+        kim,
+        alex,
+        ..
+    } = hall;
+    for app in [&zoe, &max, &eva] {
+        app.until_reachable(4).await;
+    }
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    for guest in [&zoe, &max, &eva, &kim] {
+        alex.accept(guest).await;
+        guest.until_sends_direct_files(4).await;
+    }
+    let song = [&b"ID3"[..], &text(200_000)].concat();
+    let files = [
+        ("Unser Bild.png", PICTURE),
+        ("Unsere Pulte.zip", b"Geheime Zeile A"),
+        ("Unser Lied.mp3", &song[..]),
+    ];
+    let message = zoe.send_files_to(max.person(), 40, &files).await;
+    for app in [&max, &zoe] {
+        app.until_message(message).await;
+        for (number, (_, bytes)) in files.iter().enumerate() {
+            assert_eq!(app.load(message, number).await.unwrap(), *bytes);
+        }
+    }
+    let downloads = TempDir::new().unwrap();
+    let saving = max
+        .backend
+        .save_attachment(message, 1, downloads.path(), files[1].0);
+    let saved = downloads.path().join(saving.await.unwrap());
+    assert_eq!(fs::read(saved).unwrap(), files[1].1);
+    let request = [(RANGE, "bytes=65530-65545".parse().unwrap())];
+    let request: HeaderMap = request.into_iter().collect();
+    let song_address = format!("api/chat/content?message={message}&attachment=2");
+    let answer = media_piece(Some(&max.backend), &song_address, &request).await;
+    assert_eq!(answer.status(), 206);
+    assert_eq!(answer.body(), &song[65_530..=65_545]);
+
+    // Der PC sieht nicht, ob sich etwas nur ansehen lässt. Darum bekommt Eva auch das Bild
+    // erst vom Hauptserver.
+    let for_eva = max.send_files_to(eva.person(), 41, &files[..1]).await;
+    eva.until_message(for_eva).await;
+    let refused = eva.load(for_eva, 0).await;
+    assert!(matches!(refused, Err(AppError::Lan(_))), "{refused:?}");
+    alex.until_new_files(4).await;
+    for app in [&kim, &alex] {
+        for message in [message, for_eva] {
+            assert!(!app.has_message(message).await);
+            app.load(message, 0).await.unwrap_err();
+        }
+    }
+    for secret in ["Geheimes Bild", SECRET, "Unser"] {
+        assert_nowhere(alex.folder.path(), secret);
+    }
+
+    // Zoe schließt die App mittendrin.
+    let last = zoe
+        .send_files_to(max.person(), 42, &[("Letztes.mp3", &song[..9_000])])
+        .await;
+    let zoe = zoe.restart().await;
+    max.until_message(last).await;
+    assert_eq!(max.load(last, 0).await.unwrap(), song[..9_000]);
+
+    alex.damage_new_files();
+    let damaged = max.load(message, 1).await;
+    assert!(
+        matches!(damaged, Err(AppError::Lan(LoadError::Damaged))),
+        "{damaged:?}"
+    );
+
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    for app in [&zoe, &max, &eva] {
+        app.until_online().await;
+        app.until_nothing_waits().await;
+        assert_eq!(app.store().await.refused().await.unwrap(), []);
+    }
+    for (app, count) in [(&zoe, 2), (&max, 3), (&eva, 1), (&kim, 0)] {
+        let state = app.state().await;
+        assert_eq!(ChatMessage::all(&state.current).len(), count);
+    }
+    assert_eq!(max.load(message, 0).await.unwrap(), PICTURE);
+    assert_eq!(max.load(last, 0).await.unwrap(), song[..9_000]);
+    assert_eq!(eva.load(for_eva, 0).await.unwrap(), PICTURE);
+    for app in [&zoe, &max, &alex] {
+        app.until_new_files(0).await;
+    }
+}
+
+/// Alex sitzt am PC und schreibt selbst.
+#[tokio::test]
+async fn person_at_the_pc_sends_and_gets_files_directly() {
+    let (hall, [zoe]) = Hall::new()
+        .await
+        .with_guests([("Zoe", &DIRECT_AND_FILES[..])], 0)
+        .await;
+    let Hall {
+        server,
+        data,
+        kim,
+        alex,
+        ..
+    } = hall;
+    grant(&kim, &alex, &DIRECT_AND_FILES).await;
+    let alex = alex.restart().await;
+    alex.until_pass(|pass| {
+        let codes = pass["permissions"].as_array().unwrap();
+        codes.contains(&json!("read_direct"))
+    })
+    .await;
+    for app in [&alex, &zoe] {
+        app.until_reachable(3).await;
+    }
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    alex.accept(&zoe).await;
+    for app in [&alex, &zoe] {
+        app.until_sends_direct_files(3).await;
+    }
+    let song = [&b"ID3"[..], &text(1_200_000)].concat();
+    let from_alex = alex
+        .send_files_to(zoe.person(), 40, &[("Leer.txt", b""), ("Lied.mp3", &song)])
+        .await;
+    let from_zoe = zoe
+        .send_files_to(alex.person(), 41, &[("Bild.png", PICTURE)])
+        .await;
+    zoe.until_message(from_alex).await;
+    alex.until_message(from_zoe).await;
+    let alex = alex.restart().await;
+    alex.until_status(TempServerState::Hosting).await;
+    zoe.until_status(TempServerState::Connected).await;
+    for app in [&alex, &zoe] {
+        app.until_sends_direct_files(3).await;
+        assert_eq!(app.load(from_alex, 0).await.unwrap(), b"");
+        assert_eq!(app.load(from_alex, 1).await.unwrap(), song);
+        assert_eq!(app.load(from_zoe, 0).await.unwrap(), PICTURE);
+    }
+
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    for app in [&alex, &zoe] {
+        app.until_online().await;
+        app.until_nothing_waits().await;
+        app.until_new_files(0).await;
+        assert_eq!(app.load(from_alex, 1).await.unwrap(), song);
+        assert_eq!(app.load(from_zoe, 0).await.unwrap(), PICTURE);
+    }
+}
+
+/// Ist auf dem PC kein Platz, wartet nur, was Dateien hat.
+#[tokio::test]
+async fn direct_messages_with_files_wait_when_the_disk_of_the_pc_is_full() {
+    let (hall, [zoe, max, _eva]) = direct_hall(u64::MAX).await;
+    let Hall {
+        server, data, alex, ..
+    } = hall;
+    for app in [&zoe, &max] {
+        app.until_reachable(4).await;
+    }
+    let address = server.stop().await;
+    alex.until_status(TempServerState::Hosting).await;
+    for guest in [&zoe, &max] {
+        alex.accept(guest).await;
+        guest.until_sends_direct_files(4).await;
+    }
+    let message = zoe
+        .send_files_to(max.person(), 40, &[("Bild.png", PICTURE)])
+        .await;
+    let is_full = async |overview: &Overview| match &overview.place {
+        Place::SignedIn { temp_server, .. } => temp_server.is_pc_full,
+        _ => false,
+    };
+    zoe.until("Festplatte voll", is_full).await;
+    zoe.say(41, max.person()).await;
+    max.until_message(Id::from_u128(41)).await;
+    assert!(!max.has_message(message).await);
+
+    let _server = TestServer::start(data.path(), Some(&address)).await;
+    max.until_message(message).await;
+    max.until_online().await;
+    assert_eq!(max.load(message, 0).await.unwrap(), PICTURE);
 }

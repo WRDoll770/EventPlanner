@@ -62,6 +62,7 @@ fn pass(device: &SecretKey, valid_until: WallTime) -> DevicePass {
         is_admin: false,
         permissions: [Permission::EditProjects].into_iter().collect(),
         in_projects: [].into(),
+        downloads_everywhere: false,
         issued_at: NOW,
         valid_until,
         temp_server: Some(TempServerPc {

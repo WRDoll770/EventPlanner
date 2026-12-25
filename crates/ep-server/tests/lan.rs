@@ -94,6 +94,7 @@ impl Pc {
             is_admin: device.person == KIM,
             permissions: permissions.iter().copied().collect(),
             in_projects: [].into(),
+            downloads_everywhere: false,
             issued_at: now(),
             valid_until: ep_core::WallTime::from_unix_millis(u64::MAX),
             temp_server: Some(self.pc.clone()),

@@ -1,23 +1,24 @@
 //! Verschlossene Direktnachrichten über den temporären Server, gegenüber einer anderen
 //! Seite, die sich nicht an die Regeln hält.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, slice, sync::Arc, time::Duration};
 
 use ep_core::{
     AccountName, Action, Attachment, Change, ChangeContent, ChatMessage, ChatTarget, DevicePass,
     Entry, FileContent, FileName, Id, ObjectRef, Permission, TempServerPc, Timestamp, WallTime,
 };
-use ep_store::{Delivery, Store};
+use ep_store::{Delivery, SealedContent, Store};
 use ep_sync::{
-    KeyList, ListedDevice, SealingKey, SecretKey, SignedEntry, SignedKeyList,
+    EntryDigest, KeyList, ListedDevice, SealingKey, SecretKey, SignedEntry, SignedKeyList,
     client::{
         device_key,
         direct::Direct,
-        envelope::{self, Address, opening_key},
+        envelope::{self, Address, FileKey, Letter, opening_key},
         lan::{BridgeTalk, Lan, LanEnded, LanStatus},
     },
     frame,
-    lan::{Envelope, EnvelopeId, GuestMessage, PcMessage, Sealed, SealedPart, Taken},
+    lan::{Envelope, EnvelopeId, GuestMessage, PcMessage, Sealed, SealedFiles, SealedPart, Taken},
+    lan_cipher::sealed_size,
     limits,
 };
 use tempfile::TempDir;
@@ -72,6 +73,30 @@ fn sign(change: &ChangeContent, device: &SecretKey) -> SignedEntry {
     SignedEntry::new(Entry::Change(change.clone()), device)
 }
 
+fn letter(signed: &SignedEntry, files: Vec<FileKey>) -> Letter {
+    Letter {
+        entry: signed.clone(),
+        files,
+    }
+}
+
+fn message_with(to: Id, contents: &[FileContent]) -> Action {
+    let attachments = contents.iter().map(|content| Attachment {
+        name: FileName::new("Plan.pdf").unwrap(),
+        content: *content,
+        voice: None,
+    });
+    let attachments: Vec<_> = attachments.collect();
+    ChatMessage::create(ChatTarget::Person(to), "", &attachments).unwrap()
+}
+
+const fn file(number: u8, size: u64) -> FileContent {
+    FileContent {
+        hash: [number; 32],
+        size,
+    }
+}
+
 fn listed(device: &SecretKey, account: Id, sealing: Option<SealingKey>) -> ListedDevice {
     ListedDevice {
         key: device.public(),
@@ -106,6 +131,7 @@ impl Side {
                 account: KIM,
                 servers: vec![main_server().public()],
                 now: Arc::new(|| NOW),
+                given: None,
             }),
             files: None,
         };
@@ -176,6 +202,10 @@ impl Side {
 
     /// Ein Umschlag von Alex an Kim, für dieses Gerät.
     fn envelope(&self, signed: &SignedEntry, id: u128) -> Envelope {
+        self.envelope_with(signed, id, Vec::new())
+    }
+
+    fn envelope_with(&self, signed: &SignedEntry, id: u128, files: Vec<FileKey>) -> Envelope {
         let id = EnvelopeId {
             change: Id::from_u128(id),
             from_device: of_alex().public().id(),
@@ -191,7 +221,7 @@ impl Side {
             id,
             from: ALEX,
             to: KIM,
-            content: envelope::seal(signed, &address, self.sealing).unwrap(),
+            content: envelope::seal(&letter(signed, files), &address, self.sealing).unwrap(),
         }
     }
 }
@@ -209,6 +239,7 @@ fn pass(
         is_admin: false,
         permissions: permissions.iter().copied().collect(),
         in_projects: [].into(),
+        downloads_everywhere: false,
         issued_at: WallTime::from_unix_millis(0),
         valid_until: WallTime::from_unix_millis(u64::MAX),
         temp_server: Some(pc.clone()),
@@ -275,6 +306,7 @@ impl Peer {
             change,
             to: ZOE,
             parts,
+            files: None,
         };
         self.send(&GuestMessage::Sealed(vec![message]).to_json())
             .await;
@@ -467,16 +499,7 @@ async fn own_messages_are_sealed_for_every_device_that_may_read() {
         ]
     };
     side.know(list(None)).await;
-    let content = FileContent {
-        hash: [1; 32],
-        size: 1,
-    };
-    let file = Attachment {
-        name: FileName::new("Plan.pdf").unwrap(),
-        content,
-        voice: None,
-    };
-    let with_file = ChatMessage::create(ChatTarget::Person(ALEX), "", &[file]).unwrap();
+    let with_file = message_with(ALEX, &[file(1, 1)]);
     let to_alex = change(&own_device, 1, KIM, text(ALEX));
     side.write(&[
         to_alex.clone(),
@@ -515,7 +538,10 @@ async fn own_messages_are_sealed_for_every_device_that_may_read() {
     let to_zoe: Vec<_> = all.iter().filter(|(_, to, _)| *to == ZOE).collect();
     let for_zoe: BTreeSet<_> = ids(&[&secret(7), &second]);
     assert_eq!(to_zoe, [&(2, ZOE, for_zoe.clone()), &(5, ZOE, for_zoe)]);
-    assert!(all.iter().all(|(id, ..)| *id != 3), "Dateien warten");
+    assert!(
+        all.iter().all(|(id, ..)| *id != 3),
+        "eine ältere App nimmt keine Dateien"
+    );
 }
 
 #[tokio::test]
@@ -546,6 +572,7 @@ async fn person_at_the_pc_writes_and_reads_like_everyone_else() {
         change: Id::from_u128(2),
         to: KIM,
         parts: vec![SealedPart { device, content }],
+        files: None,
     };
     peer.send(&GuestMessage::Sealed(vec![message]).to_json())
         .await;
@@ -598,7 +625,7 @@ async fn own_messages_from_another_device_arrive() {
         },
         from: KIM,
         to: ALEX,
-        content: envelope::seal(&signed, &address, side.sealing).unwrap(),
+        content: envelope::seal(&letter(&signed, Vec::new()), &address, side.sealing).unwrap(),
     };
     let (mut peer, _status) = side.follow();
     peer.greet_guest().await;
@@ -654,4 +681,110 @@ async fn longest_message_reaches_very_many_devices() {
         let changes: BTreeSet<_> = waiting.iter().map(|one| one.change.as_u128()).collect();
         assert_eq!(changes, [1, 2].into());
     }
+}
+
+#[tokio::test]
+async fn messages_with_files_wait_until_the_pc_has_them() {
+    let mut side = Side::new().await;
+    let given = watch::Sender::new(BTreeSet::new());
+    side.lan.direct.as_mut().unwrap().given = Some(given.subscribe());
+    side.know(vec![
+        side.own(),
+        listed(&of_alex(), ALEX, Some(side.sealing)),
+    ])
+    .await;
+    let own_device = side.lan.key.clone();
+    let store = &side.lan.store;
+    // Die zweite Datei hat der Hauptserver schon.
+    let (new, uploaded) = (file(1, 5), file(2, 5));
+    store.add_new_content(new).await.unwrap();
+    let with_files = change(&own_device, 1, KIM, message_with(ALEX, &[new, uploaded]));
+    side.write(slice::from_ref(&with_files)).await;
+    let key = SealedContent {
+        message: with_files.object.object,
+        change: with_files.id,
+        from_device: own_device.public().id(),
+        content: new,
+        secret: [7; 32],
+        sealed: file(3, sealed_size(5).unwrap()),
+    };
+    store
+        .save_sealed_contents(slice::from_ref(&key))
+        .await
+        .unwrap();
+
+    let (mut peer, _status) = side.follow();
+    peer.greet_guest().await;
+    let quiet = timeout(Duration::from_millis(300), peer.next_from_guest()).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+
+    given.send_modify(|given| assert!(given.insert(key.sealed)));
+    let GuestMessage::Sealed(sealed) = peer.next_from_guest().await else {
+        panic!("die Nachricht kam nicht verschlossen an");
+    };
+    let expected = SealedFiles {
+        contents: vec![key.sealed],
+        entry: EntryDigest::of(&Entry::Change(with_files.clone())).to_bytes(),
+    };
+    assert_eq!(sealed[0].files.as_ref(), Some(&expected));
+
+    // Eine Löschung braucht keine Dateien.
+    let deletion = change(&own_device, 2, KIM, Action::Delete);
+    side.write(&[deletion_of(with_files.object, deletion)])
+        .await;
+    let GuestMessage::Sealed(sealed) = peer.next_from_guest().await else {
+        panic!("die Löschung kam nicht verschlossen an");
+    };
+    assert_eq!(sealed[0].files, None);
+}
+
+#[tokio::test]
+async fn keys_are_kept_only_for_files_of_the_message() {
+    let side = Side::new().await;
+    let alex = of_alex();
+    side.know(vec![side.own(), listed(&alex, ALEX, Some(side.sealing))])
+        .await;
+    let written = change(&alex, 1, ALEX, message_with(KIM, &[file(1, 5), file(2, 5)]));
+    let key = |content, size| FileKey {
+        content,
+        secret: [7; 32],
+        sealed: file(3, size),
+    };
+    let right = sealed_size(5).unwrap();
+    let files = vec![
+        key(file(1, 5), right),
+        // Falsche Größe und eine Datei, die nicht zur Nachricht gehört.
+        key(file(2, 5), right + 1),
+        key(file(4, 5), right),
+    ];
+    let envelope = side.envelope_with(&sign(&written, &alex), 1, files);
+    let (mut peer, _status) = side.follow();
+    peer.greet_guest().await;
+    peer.send(&PcMessage::Envelopes(vec![envelope.clone()]).to_json())
+        .await;
+    let received = GuestMessage::Received(vec![envelope.id]);
+    assert_eq!(peer.next_from_guest().await, received);
+    let store = &side.lan.store;
+    let kept = store.sealed_contents(written.object.object).await.unwrap();
+    let kept: Vec<_> = kept.iter().map(|one| (one.content, one.sealed)).collect();
+    assert_eq!(kept, [(file(1, 5), file(3, right))]);
+}
+
+#[tokio::test]
+async fn pc_refuses_more_files_than_a_message_can_have() {
+    let side = Side::new().await;
+    let mut peer = side.serve(&BOTH);
+    peer.greet_pc().await;
+    let message = Sealed {
+        change: Id::from_u128(1),
+        to: ZOE,
+        parts: vec![part(&of_alex(), 100)],
+        files: Some(SealedFiles {
+            contents: vec![file(1, 21); ChatMessage::MAX_ATTACHMENTS + 1],
+            entry: [0; 32],
+        }),
+    };
+    peer.send(&GuestMessage::Sealed(vec![message]).to_json())
+        .await;
+    assert!(matches!(peer.ended().await, LanEnded::Protocol));
 }

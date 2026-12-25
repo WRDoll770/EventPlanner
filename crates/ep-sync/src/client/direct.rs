@@ -11,19 +11,20 @@ use std::{
 };
 
 use ep_core::{
-    Change, ChangeContent, ChatMessage, ChatTarget, DevicePass, Entry, History, Id, Signature,
-    WallTime, accepts_direct_message, direct_message_of,
+    Action, Change, ChangeContent, ChatMessage, ChatTarget, DevicePass, Entry, FileContent,
+    History, Id, Signature, WallTime, accepts_direct_message, direct_message_of,
 };
-use ep_store::{Foreign, SealedMessage, Store};
+use ep_store::{Foreign, SealedContent, SealedMessage, Store};
 use tokio::sync::watch;
 
 use super::{
-    envelope::{self, Address, OpeningKey, opening_key},
+    envelope::{self, Address, FileKey, Letter, OpeningKey, opening_key},
     lan::{Lan, LanEnded, batches, digest_of, into_change, part_size},
 };
 use crate::{
     KeyList, PublicKey, SignedEntry, SignedKeyList,
-    lan::{Envelope, EnvelopeId, Sealed, SealedPart, Taken},
+    lan::{Envelope, EnvelopeId, Sealed, SealedFiles, SealedPart, Taken},
+    lan_cipher::sealed_size,
 };
 
 /// So viele Umschläge liest der PC höchstens auf einmal.
@@ -39,6 +40,9 @@ pub struct Direct {
     /// Diesen Hauptservern vertraut das Gerät.
     pub servers: Vec<PublicKey>,
     pub now: Arc<dyn Fn() -> WallTime + Send + Sync>,
+    /// Verschlüsselte Dateien, die der PC schon ganz hat. Erst danach bekommt er die
+    /// Nachrichten dazu. Fehlt, wenn er keine nimmt.
+    pub given: Option<watch::Receiver<BTreeSet<FileContent>>>,
 }
 
 impl fmt::Debug for Direct {
@@ -61,6 +65,27 @@ impl Direct {
         let list = SignedKeyList { content, signature }.open_from(&self.servers);
         list.ok().filter(|list| list.is_valid((self.now)()))
     }
+}
+
+/// Wartet auf die nächste Datei, die der PC ganz hat.
+pub(super) async fn news_about_given(given: &mut Option<watch::Receiver<BTreeSet<FileContent>>>) {
+    let is_gone = match given {
+        Some(given) => given.changed().await.is_err(),
+        None => true,
+    };
+    if is_gone {
+        std::future::pending().await
+    }
+}
+
+/// Wie es um die Dateien einer eigenen Nachricht steht.
+enum Files {
+    /// Der PC hat alle, die er braucht.
+    Ready(Vec<FileKey>),
+    /// Mindestens eine fehlt ihm noch.
+    Missing,
+    /// Er nimmt keine.
+    NotTaken,
 }
 
 /// Was auf dieser Verbindung schon verschlossen ist.
@@ -93,10 +118,14 @@ impl Lan {
             self.store.forget_old_envelopes((direct.now)()).await?;
         }
         let mut saved = self.store.saved();
+        let mut given = self.direct.as_ref().and_then(|direct| direct.given.clone());
         let mut outgoing = Outgoing::default();
         let mut last = 0;
         loop {
             saved.borrow_and_update();
+            if let Some(given) = &mut given {
+                given.borrow_and_update();
+            }
             let sealed = self.seal_own(&mut outgoing).await?;
             if !sealed.is_empty() {
                 self.keep(own, pass, sealed).await?;
@@ -108,7 +137,10 @@ impl Lan {
                 }
                 self.empty_envelopes(own, &opened.done).await?;
             }
-            saved.changed().await.map_err(|_| LanEnded::Lost)?;
+            tokio::select! {
+                changed = saved.changed() => changed.map_err(|_| LanEnded::Lost)?,
+                () = news_about_given(&mut given) => {}
+            }
         }
     }
 
@@ -146,34 +178,90 @@ impl Lan {
             .await?;
         let mut sealed = Vec::new();
         for change in own {
-            outgoing.done.insert(change.content.id);
+            let id = change.content.id;
             let message = direct_message_of(&known, &change.content);
-            // Dateien erreichen den temporären Server noch nicht.
-            let message = message.filter(|message| message.attachments.is_empty());
-            let Some(ChatTarget::Person(to)) = message.map(|message| message.target) else {
+            let Some((message, ChatTarget::Person(to))) =
+                message.map(|message| (message.clone(), message.target))
+            else {
+                outgoing.done.insert(id);
                 continue;
             };
-            let id = change.content.id;
-            let parts = self.seal(change, direct.account, to, &list);
+            let is_deletion = change.content.action == Action::Delete;
+            let keys = match self.files_of(&message, direct).await? {
+                Files::Ready(keys) => keys,
+                Files::Missing if is_deletion => Vec::new(),
+                // Ist sie schon wieder gelöscht, bringt niemand mehr ihre Dateien.
+                Files::Missing if ChatMessage::find(&known, message.id).is_some() => continue,
+                Files::Missing | Files::NotTaken => {
+                    outgoing.done.insert(id);
+                    continue;
+                }
+            };
+            outgoing.done.insert(id);
+            let keys = if is_deletion { Vec::new() } else { keys };
+            let files = (!keys.is_empty()).then(|| SealedFiles {
+                contents: keys.iter().map(|key| key.sealed).collect(),
+                entry: digest_of(&change.content),
+            });
+            let parts = self.seal(change, keys, direct.account, to, &list);
             // Eine lange an viele Geräte passt nicht in eine einzige Nachricht.
             let groups = batches(parts, part_size).into_iter();
             sealed.extend(groups.map(|parts| Sealed {
                 change: id,
                 to,
                 parts,
+                files: files.clone(),
             }));
         }
         Ok(sealed)
     }
 
+    async fn files_of(&self, message: &ChatMessage, direct: &Direct) -> Result<Files, LanEnded> {
+        if message.attachments.is_empty() {
+            return Ok(Files::Ready(Vec::new()));
+        }
+        let Some(given) = &direct.given else {
+            return Ok(Files::NotTaken);
+        };
+        let given = given.borrow().clone();
+        let new = self.store.new_contents().await?;
+        let mut keys = self.store.sealed_contents(message.id).await?;
+        keys.retain(|key| given.contains(&key.sealed));
+        // Was der Hauptserver schon hat, muss niemand mehr zum PC bringen.
+        let mut needed = message.attachments.iter().map(|one| one.content);
+        let is_there = needed.all(|content| {
+            !new.contains(&content) || keys.iter().any(|key| key.content == content)
+        });
+        if !is_there {
+            return Ok(Files::Missing);
+        }
+        let keys = keys.into_iter().map(|key| FileKey {
+            content: key.content,
+            secret: key.secret,
+            sealed: key.sealed,
+        });
+        Ok(Files::Ready(keys.collect()))
+    }
+
     /// Leer, wenn es für den Empfänger keinen brauchbaren Schlüssel gibt.
-    fn seal(&self, change: Change, me: Id, to: Id, list: &KeyList) -> Vec<SealedPart> {
+    fn seal(
+        &self,
+        change: Change,
+        files: Vec<FileKey>,
+        me: Id,
+        to: Id,
+        list: &KeyList,
+    ) -> Vec<SealedPart> {
         let own_device = self.key.public().id();
         let id = change.content.id;
         let entry = Entry::Change(change.content);
         let signed = match change.signature {
             Some(signature) => SignedEntry { entry, signature },
             None => SignedEntry::new(entry, &self.key),
+        };
+        let letter = Letter {
+            entry: signed,
+            files,
         };
         let mut reaches_recipient = false;
         let mut parts = Vec::new();
@@ -192,7 +280,7 @@ impl Lan {
                     to,
                     device,
                 };
-                if let Some(content) = envelope::seal(&signed, &address, key)
+                if let Some(content) = envelope::seal(&letter, &address, key)
                     && parts.len() < MAX_PARTS
                 {
                     reaches_recipient |= account == to;
@@ -218,27 +306,37 @@ impl Lan {
         let mut changes = Vec::new();
         for envelope in &envelopes {
             opened.done.push(envelope.id);
-            if let Some(change) = self.unseal(envelope, &key, &list) {
-                changes.push((change, envelope));
+            if let Some((change, files)) = self.unseal(envelope, &key, &list) {
+                changes.push((change, files, envelope));
             }
         }
-        let contents = changes.iter().map(|(change, _)| &change.content);
+        let contents = changes.iter().map(|(change, ..)| &change.content);
         let mut known = self.history_around(contents).await?;
         let mut accepted = Vec::new();
-        for (change, envelope) in changes {
+        let mut keys = Vec::new();
+        for (change, files, envelope) in changes {
             let Envelope { from, to, .. } = *envelope;
             if accepts_direct_message(&known, &change.content, direct.account, from, to) {
                 // Eine Nachricht und ihre Löschung können zusammen ankommen.
                 known.insert(change.clone());
+                keys.extend(keys_for(&change.content, files));
                 accepted.push(change);
             }
         }
-        let results = self.store.save_foreign(&accepted, digest_of).await?;
+        let saving = self
+            .store
+            .save_foreign_messages(&accepted, &keys, digest_of);
+        let results = saving.await?;
         opened.has_new = results.contains(&Foreign::New);
         Ok(opened)
     }
 
-    fn unseal(&self, envelope: &Envelope, key: &OpeningKey, list: &KeyList) -> Option<Change> {
+    fn unseal(
+        &self,
+        envelope: &Envelope,
+        key: &OpeningKey,
+        list: &KeyList,
+    ) -> Option<(Change, Vec<FileKey>)> {
         let EnvelopeId {
             change,
             from_device,
@@ -256,11 +354,12 @@ impl Lan {
             to: envelope.to,
             device: own_device,
         };
-        let signed = key.open(&address, &envelope.content)?;
-        signed.verify(sender.key).ok()?;
-        into_change(signed).filter(|Change { content, .. }| {
+        let Letter { entry, files } = key.open(&address, &envelope.content)?;
+        entry.verify(sender.key).ok()?;
+        let opened = into_change(entry).filter(|Change { content, .. }| {
             content.id == change && content.timestamp.device() == from_device
-        })
+        })?;
+        Some((opened, files))
     }
 
     /// Am PC: nimmt Umschläge von einem Gerät mit dem Ausweis `pass` an.
@@ -272,7 +371,11 @@ impl Lan {
         let device = PublicKey::from_bytes(&pass.device.0).ok_or(LanEnded::BadSignature)?;
         let fits = |message: &Sealed| {
             let mut contents = message.parts.iter().map(|part| part.content.len());
-            message.parts.len() <= MAX_PARTS && contents.all(|size| size <= envelope::LARGEST)
+            let files = message.files.as_ref();
+            let files = files.map_or(0, |files| files.contents.len());
+            message.parts.len() <= MAX_PARTS
+                && contents.all(|size| size <= envelope::LARGEST)
+                && files <= ChatMessage::MAX_ATTACHMENTS
         };
         if !messages.iter().all(fits) {
             return Err(LanEnded::Protocol);
@@ -297,13 +400,18 @@ impl Lan {
         }
         let messages: Vec<_> = messages
             .into_iter()
-            .map(|Sealed { change, to, parts }| SealedMessage {
-                change,
-                to,
-                parts: parts
+            .map(|message| SealedMessage {
+                change: message.change,
+                to: message.to,
+                parts: message
+                    .parts
                     .into_iter()
                     .map(|part| (part.device, part.content))
                     .collect(),
+                files: message.files.map(|files| ep_store::SealedFiles {
+                    contents: files.contents,
+                    entry: files.entry,
+                }),
             })
             .collect();
         let now = (direct.now)();
@@ -371,4 +479,28 @@ impl Lan {
         let objects: BTreeSet<_> = changes.map(|change| change.object).collect();
         Ok(self.store.history_of(&objects).await?)
     }
+}
+
+/// Die Schlüssel, die wirklich zu Dateien der neuen Nachricht gehören.
+fn keys_for(change: &ChangeContent, files: Vec<FileKey>) -> Vec<SealedContent> {
+    let Some(message) = ChatMessage::from_change(change) else {
+        return Vec::new();
+    };
+    let belongs = |key: &FileKey| {
+        message
+            .attachments
+            .iter()
+            .any(|one| one.content == key.content)
+            && sealed_size(key.content.size) == Some(key.sealed.size)
+    };
+    let files = files.into_iter().filter(belongs);
+    let keys = files.map(|key| SealedContent {
+        message: message.id,
+        change: change.id,
+        from_device: change.timestamp.device(),
+        content: key.content,
+        secret: key.secret,
+        sealed: key.sealed,
+    });
+    keys.collect()
 }

@@ -26,10 +26,11 @@ use ep_core::{
 };
 use ep_discovery::{PcStream, join_for_files};
 use ep_json::ServerRequest;
-use ep_store::{Snapshot, Store};
+use ep_store::{SealedContent, Snapshot, Store};
 use ep_sync::{
     ContentKey, FileListRequest, NewFileList, ProjectFileList, PublicKey, SecretKey, SignedPass,
-    client::{Status, lan::GuestFiles, trusted_servers},
+    client::{Status, direct::Direct, lan::GuestFiles, trusted_servers},
+    lan::EnvelopeId,
     lan_transfer::{self, Contents, LoadError, NoNewContent, Pieces},
 };
 use tokio::{
@@ -41,7 +42,7 @@ use tokio::{
 
 use crate::{
     AppError,
-    new_files::{NewFiles, PcContents, find_attachment},
+    new_files::{NewFiles, PcContents, content_key, find_attachment},
     offline_files::private_folder,
     pass::device_proof,
     saved::write_private,
@@ -69,7 +70,8 @@ pub struct LanFiles {
     new: Arc<NewFiles>,
     /// Siehe [`Store::has_collected`].
     has_collected: AtomicBool,
-    /// Neue Inhalte, die der PC schon ganz hat.
+    /// Neue Inhalte, die der PC schon ganz hat. Bei Direktnachrichten stehen hier die
+    /// verschlüsselten.
     given: watch::Sender<BTreeSet<FileContent>>,
     /// Nimmt der PC gerade nichts Neues, weil seine Festplatte zu voll ist?
     is_pc_full: watch::Sender<bool>,
@@ -97,6 +99,24 @@ pub struct PcDoor {
     pub takes_changes: bool,
     /// Kennt er Dateien im Chat der Projekte?
     pub takes_attachments: bool,
+    /// Kennt er verschlüsselte Dateien aus Direktnachrichten?
+    pub takes_direct_files: bool,
+}
+
+/// Ein neuer Inhalt auf dem Weg zum PC.
+enum Parcel {
+    Plain(LanPlace, FileContent),
+    Sealed(Box<SealedContent>),
+}
+
+impl Parcel {
+    /// So kommt er beim PC an.
+    const fn content(&self) -> FileContent {
+        match self {
+            Self::Plain(_, content) => *content,
+            Self::Sealed(one) => one.sealed,
+        }
+    }
 }
 
 impl Source {
@@ -111,6 +131,13 @@ impl Source {
         match self {
             Self::Here(_) => true,
             Self::Pc(door) => door.takes_attachments,
+        }
+    }
+
+    fn takes_direct_files(&self) -> bool {
+        match self {
+            Self::Here(_) => true,
+            Self::Pc(door) => door.takes_direct_files,
         }
     }
 }
@@ -136,12 +163,18 @@ enum Kind {
         content: FileContent,
         show_only: bool,
     },
+    /// Sie hängt an einer Direktnachricht. Der PC kann sie nicht öffnen.
+    Sealed {
+        envelope: EnvelopeId,
+        sealed: FileContent,
+        key: ContentKey,
+    },
 }
 
 impl LanFile {
     pub const fn content(&self) -> FileContent {
         match &self.kind {
-            Kind::Stocked { key, .. } => key.content,
+            Kind::Stocked { key, .. } | Kind::Sealed { key, .. } => key.content,
             Kind::New { content, .. } => *content,
         }
     }
@@ -149,7 +182,7 @@ impl LanFile {
     /// Fehlt der Person „Dateien herunterladen“, darf die App sie nur zeigen.
     pub const fn check_download(&self) -> Result<(), AppError> {
         let show_only = match &self.kind {
-            Kind::Stocked { key, .. } => key.show_only,
+            Kind::Stocked { key, .. } | Kind::Sealed { key, .. } => key.show_only,
             Kind::New { show_only, .. } => *show_only,
         };
         if show_only {
@@ -175,6 +208,11 @@ impl LanFile {
                 content,
                 ..
             } => lan_transfer::ask_attachment(stream, object.object, *content, range).await,
+            Kind::Sealed {
+                envelope,
+                sealed,
+                key,
+            } => lan_transfer::ask_sealed(stream, *envelope, *sealed, key, range).await,
         }
     }
 }
@@ -321,6 +359,11 @@ impl LanFiles {
         }
     }
 
+    /// Diese Inhalte hat der PC schon, siehe [`Direct::given`].
+    pub fn given(&self) -> watch::Receiver<BTreeSet<FileContent>> {
+        self.given.subscribe()
+    }
+
     fn unused(&self) -> MutexGuard<'_, Option<Box<PcStream>>> {
         self.unused.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -348,6 +391,12 @@ impl LanFiles {
     pub fn takes_attachments(&self) -> bool {
         let source = self.source.borrow();
         source.as_ref().is_some_and(Source::takes_attachments)
+    }
+
+    /// Gehen gerade auch Dateien in Direktnachrichten über den temporären Server?
+    pub fn takes_direct_files(&self) -> bool {
+        let source = self.source.borrow();
+        source.as_ref().is_some_and(Source::takes_direct_files)
     }
 
     pub fn is_available(&self) -> bool {
@@ -437,31 +486,51 @@ impl LanFiles {
         })
     }
 
-    /// Bringt dem PC eigene neue Inhalte, damit ihre Einträge zu ihm können. Endet nie.
-    pub async fn give_new(&self, door: &PcDoor, projects: &BTreeSet<Id>) -> Infallible {
+    /// Bringt eigene neue Inhalte zum temporären Server, damit ihre Einträge folgen können.
+    /// Endet nie.
+    pub async fn give_new(
+        &self,
+        to: &Source,
+        projects: &BTreeSet<Id>,
+        direct: Option<&Direct>,
+    ) -> Infallible {
         let mut saved = self.store.saved();
         loop {
             saved.borrow_and_update();
             let (mut has_problem, mut is_full) = (false, false);
-            let own = self.new.own_contents(projects).await;
-            has_problem |= own.is_err();
-            let mut own = own.unwrap_or_default();
-            own.retain(|(place, _)| door.takes_attachments || !matches!(place, LanPlace::Chat(_)));
+            let mut own = Vec::new();
+            // An ihm selbst liegen sie schon richtig.
+            if let Source::Pc(door) = to {
+                let plain = self.new.own_contents(projects).await;
+                has_problem |= plain.is_err();
+                let plain = plain.unwrap_or_default().into_iter();
+                let plain = plain.filter(|(place, _)| {
+                    door.takes_attachments || !matches!(place, LanPlace::Chat(_))
+                });
+                own.extend(plain.map(|(place, content)| Parcel::Plain(place, content)));
+            }
+            if let Some(direct) = direct.filter(|_| to.takes_direct_files()) {
+                let sealed = self.new.own_sealed(direct).await;
+                has_problem |= sealed.is_err();
+                let sealed = sealed.unwrap_or_default().into_iter();
+                own.extend(sealed.map(|one| Parcel::Sealed(Box::new(one))));
+            }
             if !has_problem {
                 // Ist eine Nachricht gelöscht, wirft der PC ihre Dateien weg. Dieselbe Datei an
                 // einer neuen Nachricht braucht er dann noch einmal.
-                let named: BTreeSet<_> = own.iter().map(|(_, content)| *content).collect();
+                let named: BTreeSet<_> = own.iter().map(Parcel::content).collect();
                 self.given.send_if_modified(|given| {
                     let before = given.len();
                     given.retain(|content| named.contains(content));
                     given.len() != before
                 });
             }
-            for (place, content) in own {
+            for parcel in own {
+                let content = parcel.content();
                 if self.given.borrow().contains(&content) {
                     continue;
                 }
-                match self.give(door, place, content).await {
+                match self.give(to, &parcel).await {
                     Ok(true) => self.given.send_modify(|given| {
                         given.insert(content);
                     }),
@@ -487,23 +556,41 @@ impl LanFiles {
         }
     }
 
-    async fn give(
-        &self,
-        door: &PcDoor,
-        place: LanPlace,
-        content: FileContent,
-    ) -> Result<bool, AppError> {
-        let Some(stored) = self.new.find(content).await? else {
-            return Ok(false);
-        };
-        let mut stream = self.join(door).await?;
-        let open = async |start| {
-            let mut file = File::open(stored.path()).await?;
-            file.seek(SeekFrom::Start(start)).await?;
-            Ok(file)
-        };
-        lan_transfer::give(&mut stream, place, content, open).await?;
-        Ok(true)
+    /// `false`, wenn der Hauptserver den Inhalt schon hat.
+    async fn give(&self, to: &Source, parcel: &Parcel) -> Result<bool, AppError> {
+        match (to, parcel) {
+            (Source::Here(_), Parcel::Plain(..)) => Ok(true),
+            (Source::Here(_), Parcel::Sealed(one)) => self.new.offer_sealed(one).await,
+            (Source::Pc(door), Parcel::Plain(place, content)) => {
+                let Some(stored) = self.new.find(*content).await? else {
+                    return Ok(false);
+                };
+                let mut stream = self.join(door).await?;
+                let open = async |start| {
+                    let mut file = File::open(stored.path()).await?;
+                    file.seek(SeekFrom::Start(start)).await?;
+                    Ok(file)
+                };
+                lan_transfer::give(&mut stream, *place, *content, open).await?;
+                Ok(true)
+            }
+            (Source::Pc(door), Parcel::Sealed(one)) => {
+                if self.new.find(one.content).await?.is_none() {
+                    return Ok(false);
+                }
+                let mut stream = self.join(door).await?;
+                let open = async |start| {
+                    let sealing = self.new.seal(one, start).await;
+                    let sealing = sealing.map_err(|error| match error {
+                        AppError::Lan(error) => error,
+                        error => LoadError::Lost(io::Error::other(error)),
+                    });
+                    sealing?.ok_or(LoadError::NotHere)
+                };
+                lan_transfer::give_sealed(&mut stream, one.sealed, open).await?;
+                Ok(true)
+            }
+        }
     }
 
     /// Die geltende Fassung, wenn sie gerade vom temporären Server kommen kann. `Err`
@@ -544,13 +631,23 @@ impl LanFiles {
         message: Id,
         number: usize,
     ) -> Result<Option<LanFile>, AppError> {
-        if !self.takes_attachments() {
+        if !self.is_available() {
             return Ok(None);
         }
         let found = find_attachment(&self.store, message, number).await?;
-        let Some((Some(project), Attachment { name, content, .. })) = found else {
+        let Some((project, Attachment { name, content, .. })) = found else {
             return Ok(None);
         };
+        let Some(project) = project else {
+            let kind = self.find_sealed(message, content).await?;
+            return Ok(kind.map(|kind| LanFile {
+                name: name.as_str().to_owned(),
+                kind,
+            }));
+        };
+        if !self.takes_attachments() {
+            return Ok(None);
+        }
         Ok(Some(LanFile {
             name: name.as_str().to_owned(),
             kind: Kind::New {
@@ -558,6 +655,35 @@ impl LanFiles {
                 object: ChatMessage::object(message),
                 content,
                 show_only: !self.may_download(project),
+            },
+        }))
+    }
+
+    /// `None`, wenn mit der Nachricht kein Schlüssel für diese Datei kam. Dann wartet sie auf
+    /// den Hauptserver.
+    async fn find_sealed(
+        &self,
+        message: Id,
+        content: FileContent,
+    ) -> Result<Option<Kind>, AppError> {
+        if !self.takes_direct_files() {
+            return Ok(None);
+        }
+        let known = self.store.sealed_contents(message).await?;
+        let known = known.into_iter().find(|one| one.content == content);
+        let may_load = self
+            .pass()
+            .as_ref()
+            .is_some_and(DevicePass::loads_direct_files);
+        Ok(known.map(|one| Kind::Sealed {
+            envelope: EnvelopeId {
+                change: one.change,
+                from_device: one.from_device,
+            },
+            sealed: one.sealed,
+            key: ContentKey {
+                show_only: !may_load,
+                ..content_key(message, content, one.secret)
             },
         }))
     }
@@ -600,14 +726,26 @@ impl LanFiles {
             ) => {
                 let pass = self.pass().clone().ok_or(LoadError::NotAllowed)?;
                 let found = contents.open_new(&pass, *object, *content).await;
-                let mut found = found.map_err(|reason| match reason {
-                    NoNewContent::NotAllowed => LoadError::NotAllowed,
-                    NoNewContent::NotHere => LoadError::NotHere,
-                })?;
+                let mut found = found.map_err(why_not)?;
                 found.seek(SeekFrom::Start(range.start)).await?;
                 Incoming::NewHere(Plain::new(found, &range))
             }
-            (Source::Pc(door), Kind::Stocked { key, .. }) => {
+            (
+                Source::Here(contents),
+                Kind::Sealed {
+                    envelope,
+                    sealed,
+                    key,
+                },
+            ) => {
+                let pass = self.pass().clone().ok_or(LoadError::NotAllowed)?;
+                let found = contents.open_sealed(&pass, *envelope, *sealed).await;
+                let mut found = found.map_err(why_not)?;
+                let start = lan_transfer::sealed_start(key, &range)?;
+                found.seek(SeekFrom::Start(start)).await?;
+                Incoming::Here(Pieces::new(found, key, range)?)
+            }
+            (Source::Pc(door), Kind::Stocked { key, .. } | Kind::Sealed { key, .. }) => {
                 let stream = self.ask(&door, file, &range).await?;
                 Incoming::Pc(Pieces::new(stream, key, range)?)
             }
@@ -680,6 +818,13 @@ impl LanFiles {
             }
         }
         Ok(())
+    }
+}
+
+const fn why_not(reason: NoNewContent) -> LoadError {
+    match reason {
+        NoNewContent::NotAllowed => LoadError::NotAllowed,
+        NoNewContent::NotHere => LoadError::NotHere,
     }
 }
 
@@ -868,6 +1013,7 @@ mod tests {
                 servers: Vec::new(),
                 takes_changes: true,
                 takes_attachments: true,
+                takes_direct_files: true,
             }))));
             assert!(files.projects().is_empty());
         }

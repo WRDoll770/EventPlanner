@@ -31,6 +31,7 @@ mod project_access_log;
 mod push;
 mod refusals;
 mod schema;
+mod sealed_contents;
 mod server_copy;
 mod server_list;
 mod snapshot;
@@ -54,13 +55,14 @@ pub use file_shares::{FileVersions, ShareError};
 pub use files::{Cleanup, FileLimits, FileStore, KeepAll, StoredFile, Upload};
 pub use interim::{InterimAccounts, StartedSession};
 pub use lan_files::{LanFilesReport, LanSecret};
-pub use message_keys::{Envelope, MessageKey, SealedMessage};
+pub use message_keys::{Envelope, MessageKey, SealedFiles, SealedMessage};
 pub use oidc_settings::{OidcSettings, OidcTrial, SavedOidcSettings};
 pub use project_access::{ProjectAccessError, ProjectAccessOverview, ProjectMember, ProjectRole};
 pub use project_access_log::{
     AccessChange, ChangedAccess, LoggedEntry, LoggedMember, LoggedPerson, LoggedRole,
 };
 pub use push::PushState;
+pub use sealed_contents::SealedContent;
 pub use server_copy::{Cell, ServerCopy, TableCopy};
 pub use snapshot::{needs_migration, snapshot};
 pub use store::{Delivery, Store};

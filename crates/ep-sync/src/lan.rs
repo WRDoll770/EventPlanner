@@ -4,7 +4,7 @@
 //! vorläufig: Eigene Änderungen bleiben auf jedem Gerät im Postausgang, bis der
 //! Hauptserver sie bestätigt.
 
-use ep_core::Id;
+use ep_core::{FileContent, Id};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -52,6 +52,22 @@ pub struct Sealed {
     #[serde(with = "id_text")]
     pub to: Id,
     pub parts: Vec<SealedPart>,
+    /// Was der PC zu verschlüsselten Dateien der Nachricht wissen muss. Erst ab
+    /// [`crate::join::DIRECT_FILES_VERSION`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<SealedFiles>,
+}
+
+/// Die verschlüsselten Dateien zu einer Nachricht. Vorher muss sie das Gerät zum PC gebracht
+/// haben, siehe [`crate::lan_transfer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedFiles {
+    #[serde(with = "contents_text")]
+    pub contents: Vec<FileContent>,
+    /// [`EntryDigest`](crate::EntryDigest) des Eintrags. Denselben nennt der Hauptserver dem
+    /// PC, sobald er die Nachricht hat. Dann kann der PC die Dateien löschen.
+    #[serde(with = "bytes_text")]
+    pub entry: [u8; 32],
 }
 
 /// Der Umschlag für ein Gerät.
@@ -92,8 +108,40 @@ mod bytes_text {
         Hex(bytes).serialize(serializer)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(source: D) -> Result<Vec<u8>, D::Error> {
-        Hex::<Vec<u8>>::deserialize(source).map(|bytes| bytes.0)
+    pub fn deserialize<'de, D: Deserializer<'de>, T>(source: D) -> Result<T, D::Error>
+    where
+        Hex<T>: Deserialize<'de>,
+    {
+        Hex::<T>::deserialize(source).map(|bytes| bytes.0)
+    }
+}
+
+mod contents_text {
+    use ep_core::FileContent;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::hex::Hex;
+
+    #[derive(Serialize, Deserialize)]
+    struct Text {
+        hash: Hex<[u8; 32]>,
+        size: u64,
+    }
+
+    pub fn serialize<S: Serializer>(all: &[FileContent], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(all.iter().map(|one| Text {
+            hash: Hex(one.hash),
+            size: one.size,
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(source: D) -> Result<Vec<FileContent>, D::Error> {
+        let all = Vec::<Text>::deserialize(source)?.into_iter();
+        let all = all.map(|one| FileContent {
+            hash: one.hash.0,
+            size: one.size,
+        });
+        Ok(all.collect())
     }
 }
 
@@ -378,6 +426,14 @@ mod tests {
             allowed: true,
         };
         let allowed_json = format!(r#"{{"id":"{id}","allowed":true}}"#);
+        let sealed = |files| {
+            GuestMessage::Sealed(vec![Sealed {
+                change: Id::from_u128(10),
+                to: Id::from_u128(10),
+                parts: Vec::new(),
+                files,
+            }])
+        };
         for (message, json) in [
             (
                 GuestMessage::Known(7),
@@ -417,6 +473,26 @@ mod tests {
                 },
                 r#"{"type":"file_list","part":{"content":"{}","signature":"ab"},"is_last":true}"#
                     .to_owned(),
+            ),
+            (
+                sealed(None),
+                format!(
+                    r#"{{"type":"sealed","messages":[{{"change":"{id}","to":"{id}","parts":[]}}]}}"#
+                ),
+            ),
+            (
+                sealed(Some(SealedFiles {
+                    contents: vec![FileContent {
+                        hash: [0xab; 32],
+                        size: 21,
+                    }],
+                    entry: [0xcd; 32],
+                })),
+                format!(
+                    r#"{{"type":"sealed","messages":[{{"change":"{id}","to":"{id}","parts":[],"files":{{"contents":[{{"hash":"{}","size":21}}],"entry":"{}"}}}}]}}"#,
+                    "ab".repeat(32),
+                    "cd".repeat(32),
+                ),
             ),
             (GuestMessage::Ping, r#"{"type":"ping"}"#.to_owned()),
         ] {

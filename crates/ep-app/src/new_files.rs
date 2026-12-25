@@ -15,18 +15,19 @@ use std::{
 };
 
 use ep_core::{
-    Attachment, Change, ChatMessage, DevicePass, FileContent, FileName, FileNode, Id, LanPlace,
-    NodeKind, ObjectRef, Preview, WallTime, contents_to_bring, deleted_messages,
+    Attachment, Change, ChatMessage, ChatTarget, DevicePass, FileContent, FileName, FileNode, Id,
+    LanPlace, NodeKind, ObjectRef, Preview, WallTime, contents_to_bring, deleted_messages,
 };
-use ep_store::{FileStoreError, Store, StoredFile};
+use ep_store::{FileStoreError, SealedContent, Store, StoredFile};
 use ep_sync::{
-    Retry,
-    client::{Status, lan::Lan},
-    lan_transfer::{Contents, NoNewContent, NotKept},
+    ContentKey, PublicKey, Retry,
+    client::{Status, direct::Direct, lan::Lan},
+    lan::EnvelopeId,
+    lan_transfer::{Contents, LoadError, NoNewContent, NotKept, Sealing},
 };
 use tokio::{
     fs::File,
-    sync::watch,
+    sync::{Mutex, watch},
     task::{JoinHandle, spawn_blocking},
     time::{Instant, sleep},
 };
@@ -51,6 +52,8 @@ const KEEP_FOREIGN: Duration = DevicePass::LIFETIME;
 /// Auch ohne neue Änderungen läuft irgendwann etwas ab.
 const LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
 const TRY_AGAIN: Duration = Duration::from_secs(10);
+/// So viel schreibt der PC auf einmal, wenn er Eigenes verschlüsselt.
+const PART: usize = 1024 * 1024;
 
 /// Die neuen Inhalte eines Kontos auf diesem Rechner.
 pub struct NewFiles {
@@ -61,6 +64,9 @@ pub struct NewFiles {
     files: LocalFiles,
     folder: PathBuf,
     disk_reserve: u64,
+    /// Das Aufräumen soll keinen Inhalt sehen, von dem noch nicht dasteht, dass er bleiben
+    /// muss. An der Nachricht eines anderen kennt es ihn vielleicht schon.
+    cleaning: Mutex<()>,
 }
 
 /// Was in keiner Änderung mehr vorkommt, ist überflüssig.
@@ -80,6 +86,7 @@ impl NewFiles {
             files: LocalFiles::in_folder(folder.clone()),
             folder,
             disk_reserve,
+            cleaning: Mutex::default(),
         }
     }
 
@@ -91,6 +98,7 @@ impl NewFiles {
         start: u64,
         part: Vec<u8>,
     ) -> Result<u64, AppError> {
+        let _not_cleaning = self.cleaning.lock().await;
         let received = self.files.add(content, start, part).await?;
         if received == content.size {
             self.store.remember_brought(self.account, content).await?;
@@ -226,6 +234,116 @@ impl NewFiles {
         Ok(contents.filter(|(place, _)| is_shared(*place)).collect())
     }
 
+    /// Wie [`Self::own_contents`], für Direktnachrichten. Der PC bekommt davon nur die
+    /// verschlüsselte Fassung.
+    pub async fn own_sealed(&self, direct: &Direct) -> Result<Vec<SealedContent>, AppError> {
+        let new = self.store.new_contents().await?;
+        if new.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = direct.key_list(&self.store).await;
+        let Some(list) = list.map_err(std::io::Error::other)? else {
+            return Ok(Vec::new());
+        };
+        let readers = list.readers();
+        let outbox = self.store.outbox().await?;
+        let deleted = deleted_messages(outbox.iter().map(|change| &change.content));
+        let own = outbox.iter().filter(|change| self.is_own(change));
+        let own = own.filter(|change| !deleted.contains(&change.content.object));
+        let mut all = Vec::new();
+        for change in own {
+            let Some(message) = ChatMessage::from_change(&change.content) else {
+                continue;
+            };
+            if !matches!(message.target, ChatTarget::Person(to) if readers.contains(&to)) {
+                continue;
+            }
+            let attachments = message.attachments.iter();
+            let mut missing: BTreeSet<_> = attachments
+                .map(|attachment| attachment.content)
+                .filter(|content| new.contains(content))
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            for known in self.store.sealed_contents(message.id).await? {
+                if missing.remove(&known.content) {
+                    all.push(known);
+                }
+            }
+            for content in missing {
+                let Some(stored) = self.find(content).await? else {
+                    continue;
+                };
+                let mut secret = [0; 32];
+                getrandom::fill(&mut secret).map_err(std::io::Error::other)?;
+                let one = SealedContent {
+                    message: message.id,
+                    change: change.content.id,
+                    from_device: self.device,
+                    content,
+                    secret,
+                    sealed: sealed_form(&stored, &content_key(message.id, content, secret)).await?,
+                };
+                self.store
+                    .save_sealed_contents(std::slice::from_ref(&one))
+                    .await?;
+                all.push(one);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Eine eigene Datei, verschlüsselt ab `start`. `None`, wenn der Hauptserver sie schon hat.
+    pub async fn seal(
+        &self,
+        one: &SealedContent,
+        start: u64,
+    ) -> Result<Option<Sealing<File>>, AppError> {
+        let Some(stored) = self.find(one.content).await? else {
+            return Ok(None);
+        };
+        let key = content_key(one.message, one.content, one.secret);
+        let file = File::open(stored.path()).await?;
+        Ok(Some(Sealing::new(file, &key, start).await?))
+    }
+
+    /// Am PC: legt eine eigene Datei verschlüsselt für die anderen bereit. `false`, wenn der
+    /// Hauptserver sie schon hat.
+    pub async fn offer_sealed(&self, one: &SealedContent) -> Result<bool, AppError> {
+        let add = async |start, part| {
+            let added = self.add_foreign(self.account, one.sealed, start, part);
+            added.await.map_err(|problem| match problem {
+                NotKept::NoSpace => LoadError::NoSpace,
+                NotKept::Failed => LoadError::Damaged,
+            })
+        };
+        let mut start = add(0, Vec::new()).await?;
+        if start == one.sealed.size {
+            return Ok(true);
+        }
+        let Some(mut sealing) = self.seal(one, start).await? else {
+            return Ok(false);
+        };
+        let mut part = Vec::new();
+        loop {
+            let piece = sealing.next().await?;
+            let is_last = piece.is_none();
+            part.extend(piece.unwrap_or_default());
+            if is_last || part.len() >= PART {
+                let end = start + part.len() as u64;
+                start = add(start, std::mem::take(&mut part)).await?;
+                if start != end {
+                    // Etwas anderes schrieb gleichzeitig daran.
+                    return Err(LoadError::Damaged.into());
+                }
+            }
+            if is_last {
+                return Ok(start == one.sealed.size);
+            }
+        }
+    }
+
     fn is_own(&self, change: &Change) -> bool {
         change.content.author == self.account && change.content.timestamp.device() == self.device
     }
@@ -340,6 +458,8 @@ impl NewFiles {
         is_pc: bool,
         status: &watch::Receiver<Status>,
     ) -> Result<(), AppError> {
+        self.store.forget_decided_sealed_contents().await?;
+        let _cleaning = self.cleaning.lock().await;
         // Die Reihenfolge ist wichtig, siehe `LocalFiles::start_cleanup`.
         let Some(cleanup) = self.files.start_cleanup().await? else {
             return Ok(());
@@ -361,6 +481,9 @@ impl NewFiles {
         };
         let kept = outbox.iter().filter(is_needed);
         needed.extend(kept.flat_map(|change| contents_to_bring(&change.content)));
+        let sealed = self.store.envelope_contents().await?;
+        let kept = sealed.iter().filter(|(_, is_needed)| is_pc && *is_needed);
+        needed.extend(kept.map(|(content, _)| *content));
         let is_recent = last.at.is_some_and(|at| at.elapsed() < LOOK_AGAIN);
         if is_recent && last.needed.as_ref() == Some(&needed) {
             return Ok(());
@@ -368,14 +491,39 @@ impl NewFiles {
         let before = last.needed.take().unwrap_or_default();
         let named = outbox.iter();
         let named = named.flat_map(|change| contents_to_bring(&change.content));
-        let known: BTreeSet<_> = named.chain(before).collect();
+        let sealed = sealed.into_iter().map(|(content, _)| content);
+        let known: BTreeSet<_> = named.chain(before).chain(sealed).collect();
         cleanup.finish(needed.clone(), known).await?;
+        self.store.forget_unneeded_envelope_contents().await?;
         *last = Cleaned {
             needed: Some(needed),
             at: Some(Instant::now()),
         };
         Ok(())
     }
+}
+
+pub fn content_key(message: Id, content: FileContent, key: [u8; 32]) -> ContentKey {
+    ContentKey {
+        id: message,
+        content,
+        key,
+        show_only: false,
+    }
+}
+
+/// Unter welcher Prüfsumme und mit welcher Größe die verschlüsselte Datei beim PC liegt.
+async fn sealed_form(stored: &StoredFile, key: &ContentKey) -> Result<FileContent, AppError> {
+    let mut sealing = Sealing::new(File::open(stored.path()).await?, key, 0).await?;
+    let (mut hasher, mut size) = (blake3::Hasher::new(), 0);
+    while let Some(piece) = sealing.next().await? {
+        hasher.update(&piece);
+        size += piece.len() as u64;
+    }
+    Ok(FileContent {
+        hash: *hasher.finalize().as_bytes(),
+        size,
+    })
 }
 
 /// Löscht, was andere dem PC gebracht haben, außer beim angemeldeten Konto. Eigenes der
@@ -519,6 +667,28 @@ impl Contents for PcContents {
     ) -> Result<File, NoNewContent> {
         let stored = self.find_new(pass, file, content).await?;
         let file = File::open(stored.path()).await;
+        file.map_err(|_| NoNewContent::NotHere)
+    }
+
+    async fn open_sealed(
+        &self,
+        pass: &DevicePass,
+        envelope: EnvelopeId,
+        sealed: FileContent,
+    ) -> Result<File, NoNewContent> {
+        let EnvelopeId {
+            change,
+            from_device,
+        } = envelope;
+        let device = PublicKey::from_bytes(&pass.device.0).ok_or(NoNewContent::NotAllowed)?;
+        let store = &self.lan.store;
+        let is_for_it = store.is_content_for(device.id(), change, from_device, sealed);
+        // Was sich nicht prüfen lässt, gibt der PC nicht heraus.
+        if !pass.loads_direct_files() || !is_for_it.await.unwrap_or(false) {
+            return Err(NoNewContent::NotAllowed);
+        }
+        let stored = self.new.find(sealed).await.ok().flatten();
+        let file = File::open(stored.ok_or(NoNewContent::NotHere)?.path()).await;
         file.map_err(|_| NoNewContent::NotHere)
     }
 

@@ -38,6 +38,10 @@ pub struct DevicePass {
     pub permissions: PermissionSet,
     /// Die Rechte in jedem bereitgestellten Projekt. Fehlt eins, gilt `permissions`.
     pub in_projects: BTreeMap<Id, PermissionSet>,
+    /// Darf die Person allgemein Dateien herunterladen? Danach richten sich Dateien in
+    /// Direktnachrichten, denn die gehören zu keinem Projekt. `permissions` sagt es nicht:
+    /// Dort zählen nur die Projekte.
+    pub downloads_everywhere: bool,
     pub issued_at: WallTime,
     /// Ab diesem Zeitpunkt gilt er nicht mehr.
     pub valid_until: WallTime,
@@ -147,6 +151,7 @@ impl DevicePass {
             is_admin: person.is_admin(),
             permissions: Permission::ALL.into_iter().filter(is_everywhere).collect(),
             in_projects,
+            downloads_everywhere: general.contains(Permission::DownloadFiles),
             issued_at: now,
             valid_until: later(now, Self::LIFETIME),
             temp_server,
@@ -266,6 +271,14 @@ impl DevicePass {
         self.is_admin || self.permissions.contains(Permission::ReadDirect)
     }
 
+    /// Bekommt dieses Gerät Dateien aus Direktnachrichten?
+    ///
+    /// Der PC kann nicht hineinsehen, ob sich eine nur ansehen lässt. Ohne „Dateien
+    /// herunterladen“ gibt er deshalb keine heraus.
+    pub fn loads_direct_files(&self) -> bool {
+        self.reads_direct_messages() && (self.is_admin || self.downloads_everywhere)
+    }
+
     /// Darf die Person alle bereitgestellten Projekte lesen?
     pub fn reads_projects(&self) -> bool {
         self.is_admin || self.permissions.contains(Permission::ReadProjects)
@@ -341,7 +354,7 @@ impl Error for PassRejected {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Account, ChatMessage, InitialSetup, Permission};
+    use crate::{Account, ChatMessage, InitialSetup, Permission, ProjectAccess};
 
     const LAPTOP: PublicKey = PublicKey([1; 32]);
     const PC: PublicKey = PublicKey([2; 32]);
@@ -399,6 +412,39 @@ mod tests {
         assert_eq!(rights(&pass), (false, false));
         pass.is_admin = true;
         assert_eq!(rights(&pass), (true, true));
+    }
+
+    /// Was in Projekten gilt, sagt nichts über Direktnachrichten.
+    #[test]
+    fn files_in_direct_messages_need_the_general_right_to_download() {
+        let project = Id::from_u128(10);
+        let issue = |rights: &[Permission], in_project: ProjectAccess| {
+            let account = Account::new(Id::from_u128(7), rights.iter().copied().collect());
+            let person = Person::from_local_login(account, &InitialSetup::open());
+            let accesses = [(project, in_project)].into_iter().collect();
+            let pc = pass(START).temp_server;
+            let name = AccountName::new("Alex").unwrap();
+            DevicePass::issue(LAPTOP, person, &accesses, name, pc, at(START))
+        };
+        let download = || [Permission::DownloadFiles].into_iter().collect();
+        let allowed = || ProjectAccess {
+            granted: download(),
+            ..ProjectAccess::GENERAL
+        };
+        let denied = || ProjectAccess {
+            revoked: download(),
+            ..ProjectAccess::GENERAL
+        };
+        let (read, both) = (
+            [Permission::ReadDirect],
+            [Permission::ReadDirect, Permission::DownloadFiles],
+        );
+        assert!(!issue(&read, allowed()).loads_direct_files());
+        assert!(issue(&both, denied()).loads_direct_files());
+        assert!(!issue(&[Permission::DownloadFiles], allowed()).loads_direct_files());
+        let mut admin = issue(&[], denied());
+        admin.is_admin = true;
+        assert!(admin.loads_direct_files());
     }
 
     #[test]
@@ -622,6 +668,7 @@ mod tests {
                 permissions: permissions.iter().copied().collect(),
                 // Was in einem Projekt gilt, zählt hier nicht.
                 in_projects: [(project, Permission::ALL.into_iter().collect())].into(),
+                downloads_everywhere: false,
                 ..pass(START)
             };
             let check = |pass: &DevicePass| pass.check_change(&change, Some(place), &nothing);

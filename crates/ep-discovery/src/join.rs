@@ -6,8 +6,8 @@ use ep_core::{DevicePass, PassRejected, WallTime};
 use ep_sync::{
     DeviceCard, PassError, PublicKey, SecretKey, SignedPass, frame,
     join::{
-        Answer, CHAT_FILES_VERSION, FILE_CHANGES_VERSION, FILES_VERSION, Hello, MAX_MESSAGE,
-        Purpose, SHARE_VERSIONS, VERSIONS,
+        Answer, CHAT_FILES_VERSION, DIRECT_FILES_VERSION, FILE_CHANGES_VERSION, FILES_VERSION,
+        Hello, MAX_MESSAGE, Purpose, SHARE_VERSIONS, VERSIONS,
     },
 };
 use tokio::{net::TcpStream, time::timeout};
@@ -109,7 +109,12 @@ pub async fn join_for_files(
     now: WallTime,
 ) -> Result<PcStream, JoinFailed> {
     let greeting = |pass| Hello {
-        versions: vec![FILES_VERSION, FILE_CHANGES_VERSION, CHAT_FILES_VERSION],
+        versions: vec![
+            FILES_VERSION,
+            FILE_CHANGES_VERSION,
+            CHAT_FILES_VERSION,
+            DIRECT_FILES_VERSION,
+        ],
         pass,
         ask: false,
         purpose: Purpose::Files,

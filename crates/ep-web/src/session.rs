@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use ep_core::{Id, Permission, PermissionSet, ProjectAccesses};
+use ep_core::{ChatTarget, Id, Permission, PermissionSet, ProjectAccesses};
 use ep_web_store::{RightsByProject, app::TempServer, is_desktop_app};
 use leptos::{ev, prelude::*, task::spawn_local};
 
@@ -149,19 +149,19 @@ impl Session {
             && !self.can_send(size)
     }
 
-    /// Hat der temporäre Server Dateien, die seit dem Ausfall in den Chat dieses Projekts
-    /// kamen? Bei Direktnachrichten fehlt `project`, die gehen nicht über ihn.
-    pub fn loads_chat_from_pc(&self, project: Option<Id>) -> bool {
-        project.is_some_and(|project| {
-            self.temp_server
-                .with(|temp_server| temp_server.chat_files.contains(&project.to_string()))
+    /// Gehen Dateien an Nachrichten dorthin gerade über den temporären Server? Er hat nur,
+    /// was seit dem Ausfall dazukam.
+    pub fn has_chat_files_at_pc(&self, target: ChatTarget) -> bool {
+        self.temp_server.with(|temp_server| match target {
+            ChatTarget::Project(id) => temp_server.chat_files.contains(&id.to_string()),
+            ChatTarget::Person(id) => temp_server.direct_files.contains(&id.to_string()),
         })
     }
 
     /// Geht eine Datei dieser Größe an einer Nachricht gerade über den temporären Server,
     /// weil der Hauptserver sie nicht annimmt?
-    pub fn sends_chat_to_pc(&self, project: Option<Id>, size: u64) -> bool {
-        self.loads_chat_from_pc(project) && !self.can_send(size)
+    pub fn sends_chat_to_pc(&self, target: ChatTarget, size: u64) -> bool {
+        self.has_chat_files_at_pc(target) && !self.can_send(size)
     }
 
     /// Wie [`Self::can_upload`], für eine Datei dieser Größe.

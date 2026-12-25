@@ -582,6 +582,7 @@ pub(crate) mod tests {
             is_admin: false,
             permissions: PermissionSet::default(),
             in_projects: BTreeMap::new(),
+            downloads_everywhere: false,
             issued_at: WallTime::from_unix_millis(1),
             valid_until: WallTime::from_unix_millis(2),
             temp_server: Some(TempServerPc {
