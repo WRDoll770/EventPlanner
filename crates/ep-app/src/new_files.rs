@@ -15,8 +15,9 @@ use std::{
 };
 
 use ep_core::{
-    Attachment, Change, ChatMessage, ChatTarget, DevicePass, FileContent, FileName, FileNode, Id,
-    LanPlace, NodeKind, ObjectRef, Preview, WallTime, contents_to_bring, deleted_messages,
+    Attachment, Change, ChatMessage, ChatTarget, DevicePass, FileContent, FileName, FileNode,
+    GdtfFile, Id, ImageFormat, LanPlace, LibraryContent, NodeKind, ObjectRef, Preview, WallTime,
+    contents_to_bring, deleted_messages,
 };
 use ep_store::{FileStoreError, SealedContent, Store, StoredFile};
 use ep_sync::{
@@ -201,8 +202,36 @@ impl NewFiles {
         }))
     }
 
-    /// Eigene Inhalte für die Dateien und Chats dieser Projekte, die der Hauptserver noch
-    /// nicht bestätigt hat. Was zu einer gelöschten Nachricht gehört, braucht dort niemand.
+    /// Eine Datei oder ein Bild, das diese Person selbst zur GDTF-Ablage oder zu einem Plugin
+    /// hinzugefügt hat, solange es noch hier liegt.
+    pub async fn own_content(&self, content: FileContent) -> Result<Option<StoredFile>, AppError> {
+        let brought = self.store.brought_by(content).await?;
+        if !brought.contains(&self.account) {
+            return Ok(None);
+        }
+        self.find(content).await
+    }
+
+    /// Wie [`Self::own_copy`], für eine Datei der GDTF-Ablage.
+    pub async fn own_gdtf(&self, file: ObjectRef) -> Result<Option<Copy>, AppError> {
+        let history = self.store.history_of(&[file].into()).await?;
+        let Some(GdtfFile {
+            content, details, ..
+        }) = GdtfFile::find(&history, file.object)
+        else {
+            return Ok(None);
+        };
+        let stored = self.own_content(content).await?;
+        Ok(stored.map(|stored| Copy {
+            path: stored.path(),
+            name: details.title(),
+            content,
+        }))
+    }
+
+    /// Eigene Inhalte für die Dateien und Chats dieser Projekte, die GDTF-Ablage und die
+    /// Plugins, die der Hauptserver noch nicht bestätigt hat. Was zu einer gelöschten
+    /// Nachricht gehört, braucht dort niemand.
     pub async fn own_contents(
         &self,
         projects: &BTreeSet<Id>,
@@ -217,6 +246,8 @@ impl NewFiles {
              }| {
                 let place = if ChatMessage::is_message(change.object) {
                     LanPlace::Chat(ChatMessage::from_change(change)?.project()?)
+                } else if let Some(library) = LanPlace::library_of(change.object) {
+                    library
                 } else {
                     LanPlace::Files(change.object.project)
                 };
@@ -229,6 +260,7 @@ impl NewFiles {
         });
         let is_shared = |place| match place {
             LanPlace::Files(project) | LanPlace::Chat(project) => projects.contains(&project),
+            LanPlace::Gdtf | LanPlace::Plugins => !projects.is_empty(),
             LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => false,
         };
         Ok(contents.filter(|(place, _)| is_shared(*place)).collect())
@@ -577,14 +609,17 @@ pub struct PcContents {
 }
 
 impl PcContents {
-    /// Der Inhalt, wenn ihn das Gerät mit diesem Ausweis haben darf. `object` ist eine Datei
-    /// oder eine Nachricht im Chat.
+    /// Der Inhalt, wenn ihn das Gerät mit diesem Ausweis haben darf. `object` ist eine Datei,
+    /// eine Nachricht im Chat, eine GDTF-Datei oder ein Plugin.
     pub async fn find_new(
         &self,
         pass: &DevicePass,
         object: ObjectRef,
         content: FileContent,
     ) -> Result<StoredFile, NoNewContent> {
+        if let Some(library) = LanPlace::library_of(object) {
+            return self.find_in_library(pass, library, object, content).await;
+        }
         // Was sich nicht prüfen lässt, gibt der PC nicht heraus.
         let visible = self.find_visible(pass, object, content).await;
         let visible = visible.ok().flatten().ok_or(NoNewContent::NotAllowed)?;
@@ -592,6 +627,38 @@ impl PcContents {
         let stored = Arc::new(stored.ok_or(NoNewContent::NotHere)?);
         let is_allowed = pass.downloads_files(visible.project)
             || is_shown(visible.name, &stored).await.unwrap_or(false);
+        if !is_allowed {
+            return Err(NoNewContent::NotAllowed);
+        }
+        Arc::into_inner(stored).ok_or(NoNewContent::NotHere)
+    }
+
+    async fn find_in_library(
+        &self,
+        pass: &DevicePass,
+        library: LanPlace,
+        object: ObjectRef,
+        content: FileContent,
+    ) -> Result<StoredFile, NoNewContent> {
+        if !pass.reads(library) {
+            return Err(NoNewContent::NotAllowed);
+        }
+        let shown = self.lan.shown_in_library(pass, object, content).await;
+        let shown = shown.map_err(|_| NoNewContent::NotAllowed)?;
+        if shown == LibraryContent::default() {
+            // Meistens gab es ihn schon vor dem Ausfall.
+            return Err(NoNewContent::NotHere);
+        }
+        let stored = self.new.find(content).await.ok().flatten();
+        let stored = Arc::new(stored.ok_or(NoNewContent::NotHere)?);
+        let is_allowed = shown.is_file && pass.downloads_from_libraries()
+            || match shown.image {
+                Some(format) => {
+                    let start = read_start(&stored, ImageFormat::START).await;
+                    start.is_ok_and(|start| ImageFormat::of(&start) == Some(format))
+                }
+                None => false,
+            };
         if !is_allowed {
             return Err(NoNewContent::NotAllowed);
         }
@@ -636,14 +703,17 @@ async fn is_shown(name: Option<FileName>, stored: &Arc<StoredFile>) -> Result<bo
     let Some(preview) = name.as_ref().and_then(Preview::of) else {
         return Ok(false);
     };
+    Ok(preview.fits(&read_start(stored, Preview::START).await?))
+}
+
+/// Höchstens die ersten `length` Bytes.
+async fn read_start(stored: &Arc<StoredFile>, length: usize) -> Result<Vec<u8>, AppError> {
     let stored = Arc::clone(stored);
     let reading = spawn_blocking(move || {
-        let mut start = Vec::with_capacity(Preview::START);
+        let mut start = Vec::with_capacity(length);
         let content = stored.open()?;
-        content
-            .take(Preview::START as u64)
-            .read_to_end(&mut start)?;
-        Ok::<_, AppError>(preview.fits(&start))
+        content.take(length as u64).read_to_end(&mut start)?;
+        Ok::<_, AppError>(start)
     });
     reading.await.map_err(std::io::Error::other)?
 }

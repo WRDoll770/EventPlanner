@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 
 import { DIST, OTHER_HOST, assertFitsPhone, button, createAccount, createProject, heading, nav, openProject, policyFor, scenario, serveApp, setUp, signIn } from "./browser.mjs";
 import { photo } from "./media.mjs";
+import { gdtfFile } from "./mvr.mjs";
 
 const KIM = `${"0".repeat(31)}7`;
 const PC = "1".repeat(32);
@@ -35,12 +36,12 @@ async function storedProjects(open, names) {
 
 /**
  * Öffnet die Seite so wie im Fenster der App. `change` ändert, was die App meldet:
- * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki`, `direct_messages`, `files`, `new_files`, `chat_files`, `direct_files`, `is_pc_full` und mit `data` neue Einträge. `calls` sind die Aufrufe der Seite.
+ * `link`, `is_admin`, `permissions`, `state`, `devices`, `addresses`, `browsers`, `bridge`, `carried`, `file_limit`, `chats`, `has_material_and_wiki`, `direct_messages`, `files`, `new_files`, `chat_files`, `direct_files`, `has_libraries`, `is_pc_full` und mit `data` neue Einträge. `calls` sind die Aufrufe der Seite.
  */
 async function openApp(anotherBrowser, { entries = [], ...start }) {
   const app = await anotherBrowser();
   await app.context.addInitScript(({ entries, start, KIM, PC }) => {
-    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], files: [], new_files: [], chat_files: [], direct_files: [], is_pc_full: false, data: 0, ...start };
+    const now = { version: 1, link: "online", is_admin: false, permissions: ["read_projects"], state: "unused", devices: [], addresses: [], browsers: [], bridge: "unused", browser_way: null, carried: { shares: [], bytes: 0 }, file_limit: null, chats: [], has_material_and_wiki: false, direct_messages: [], files: [], new_files: [], chat_files: [], direct_files: [], has_libraries: false, is_pc_full: false, data: 0, ...start };
     const calls = [];
     const sizes = [];
     const server = { devices: [], chosen: null };
@@ -54,8 +55,8 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     const commands = {
       overview: async ({ seen }) => {
         if (seen === now.version) await new Promise((go) => waiting.push(go));
-        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, direct_files, is_pc_full, data } = now;
-        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, direct_files, is_pc_full };
+        const { version, link, is_admin, state, devices, addresses, browsers, bridge, browser_way, carried, permissions, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, direct_files, has_libraries, is_pc_full, data } = now;
+        const temp_server = { state, devices, website: { addresses, browsers }, bridge, browser_way, carried, file_limit, chats, has_material_and_wiki, direct_messages, files, new_files, chat_files, direct_files, has_libraries, is_pc_full };
         const signed_in = { server: "https://planer.example.com", servers: [], is_provisional: false, on_second: [], id: KIM, name: "Kim", is_admin, permissions, projects: {}, link, problem: null, temp_server };
         return { version, data, place: { signed_in } };
       },
@@ -111,7 +112,9 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
       attachment: async () => new Uint8Array(window.picture).buffer,
       file_content: async () => new Uint8Array(window.picture).buffer,
       save_file: async ({ name }) => name,
-      add_file_part: async () => 4,
+      add_file_part: async (part, { headers }) => Number(headers.offset) + part.length,
+      plugin_image: async () => new Uint8Array(window.picture).buffer,
+      save_plugin_version: async ({ name }) => name,
       discard_refused: async ({ changes }) => {
         window.entries = entries = entries.filter((text) => !changes.includes(JSON.parse(text).id));
         return null;
@@ -128,9 +131,9 @@ async function openApp(anotherBrowser, { entries = [], ...start }) {
     Object.assign(window, { change, calls, server, sizes, entries });
     window.__TAURI__ = {
       core: {
-        invoke: (command, args) => {
+        invoke: (command, args, options) => {
           calls.push(command);
-          return commands[command] ? commands[command](args) : Promise.reject(`${command} fehlt`);
+          return commands[command] ? commands[command](args, options) : Promise.reject(`${command} fehlt`);
         },
       },
     };
@@ -960,5 +963,89 @@ scenario("Dateien in Direktnachrichten gehen über den temporären Server, wenn 
   await assertFitsPhone(page);
   await change(page, { permissions: [...permissions, "download_files"] });
   await button(page, "Bild Bühne.png groß zeigen").waitFor();
+  await assertFitsPhone(page);
+}, { viewport: { width: 360, height: 740 } });
+
+scenario("Neues in GDTF-Ablage und Plugins geht über den temporären Server, Älteres nicht", async ({ open, anotherBrowser }) => {
+  const stored = await storedProjects(open, ["Sommerfest"]);
+  const first = JSON.parse(stored[0]);
+  const picture = [...photo.buffer];
+  const permissions = ["read_projects", "read_gdtf", "write_gdtf", "read_plugins", "write_plugins", "download_files"];
+  const page = await openApp(anotherBrowser, {
+    entries: stored, permissions, link: "offline", state: "connected",
+    chats: [first.project], files: [first.project], new_files: [first.project], chat_files: [first.project],
+    has_material_and_wiki: true, direct_messages: [ALEX, KIM], direct_files: [ALEX, KIM],
+  });
+  await page.evaluate(({ picture, first, KIM }) => {
+    window.picture = picture;
+    window.onWrite = (actions) => {
+      for (const { project, object, action } of actions) {
+        window.entries.push(JSON.stringify({ ...first, id: `${"0".repeat(29)}e0${window.entries.length}`, counter: first.counter + 200 + window.entries.length, author: KIM, project, object, seen: [], confirmed: false, action }));
+      }
+    };
+  }, { picture, first, KIM });
+  const confirmAll = (data) => page.evaluate((data) => {
+    window.entries.forEach((text, index) => { window.entries[index] = JSON.stringify({ ...JSON.parse(text), confirmed: true }); });
+    window.change({ data });
+  }, data);
+  const pick = (name, ...files) => page.locator(`input[type=file][aria-label="${name}"]`).setInputFiles(files);
+  const file = (name, buffer) => ({ name, mimeType: "application/octet-stream", buffer });
+
+  // Ein PC mit einer älteren App gibt beides nicht weiter.
+  await nav(page, "GDTF");
+  await page.getByText("Du bist offline.").waitFor();
+  assert.equal(await button(page, "Dateien hochladen").isDisabled(), true);
+  await page.getByText("Was heißt das?").click();
+  await page.getByText("Andere Projekte, GDTF-Ablage, Plugins und Entscheidungen").waitFor();
+
+  await change(page, { has_libraries: true });
+  await page.getByText("Neue Dateien gehen trotzdem über den temporären Server.").waitFor();
+  await page.getByText("in der GDTF-Ablage und bei den Plugins änderst").waitFor();
+  await page.getByText("Ältere Dateien im Chat, in der GDTF-Ablage und bei den Plugins").waitFor();
+  assert.equal(await page.getByText("auch Direktnachrichten mit Dateien.").count(), 0);
+  await assertFitsPhone(page);
+  await page.getByText("Was heißt das?").click();
+  await pick("Dateien hochladen", file("spot.gdtf", gdtfFile()), file("kaputt.gdtf", Buffer.from("kein Archiv")));
+  await page.getByText("„spot.gdtf“ ist hinzugefügt.").waitFor();
+  // Eine ungültige kommt gar nicht erst zum PC.
+  await page.getByText("Nicht hinzugefügt.").waitFor();
+  assert.equal(await page.evaluate(() => window.calls.filter((call) => call === "add_file_part").length), 1);
+  const save = button(page, "Herunterladen: Beispiel Spot 1, Erste Fassung");
+  await save.click();
+  await page.waitForFunction(() => window.calls.includes("save_file"));
+  await assertFitsPhone(page);
+
+  await nav(page, "Plugins");
+  await button(page, "Neues Plugin").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Titel").fill("Farbkreis");
+  await dialog.getByLabel("Pult").fill("grandMA3");
+  await pick("Bilder hinzufügen", { ...photo, name: "Menü.png" });
+  await button(dialog, "Bild 1 entfernen").waitFor();
+  await button(dialog, "Anlegen").click();
+  await heading(page, "Farbkreis").waitFor();
+  await page.getByText("Neue Versionen und Bilder gehen trotzdem über den temporären Server.").waitFor();
+  await page.locator(".plugin-image img").waitFor();
+  await button(page, "Version hochladen").click();
+  await dialog.getByLabel("Versionsnummer").fill("1.0");
+  await dialog.getByLabel("Passende Software des Pults").fill("2.1");
+  await pick("Dateien auswählen", file("Farbkreis.xml", Buffer.from("<GMA3/>")), file("Farbkreis.lua", Buffer.from("return 1")));
+  await button(dialog, "2 Dateien hochladen").click();
+  await page.getByText("Version 1.0 ist hinzugefügt.").waitFor();
+  await button(page, "Herunterladen: Version 1.0").click();
+  await page.waitForFunction(() => window.calls.includes("save_plugin_version"));
+  assert.ok(!(await page.evaluate(() => window.calls)).includes("send_bytes"));
+  await assertFitsPhone(page);
+
+  // Was der Hauptserver schon hat, gibt der PC nicht weiter.
+  await confirmAll(1);
+  await page.waitForFunction(() => document.querySelector('[aria-label="Herunterladen: Version 1.0"]').disabled);
+  await nav(page, "GDTF");
+  await save.waitFor();
+  assert.equal(await save.isDisabled(), true);
+
+  // Ohne das Recht zu schreiben fehlt die Auswahl.
+  await change(page, { permissions: permissions.filter((one) => !one.startsWith("write")) });
+  await button(page, "Dateien hochladen").waitFor({ state: "detached" });
   await assertFitsPhone(page);
 }, { viewport: { width: 360, height: 740 } });

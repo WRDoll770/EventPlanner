@@ -25,6 +25,10 @@ pub struct TempServer {
     /// Gehen gerade auch Material und Wiki über den temporären Server?
     #[serde(default)]
     pub has_material_and_wiki: bool,
+    /// Gehen gerade auch GDTF-Ablage und Plugins über den temporären Server? Neue Dateien
+    /// dafür nimmt die App mit `add_file_part`.
+    #[serde(default)]
+    pub has_libraries: bool,
     /// Kennungen der Konten, an die Direktnachrichten gerade über den temporären Server
     /// gehen. An alle anderen warten sie auf den Hauptserver.
     #[serde(default)]

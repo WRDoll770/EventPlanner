@@ -160,6 +160,7 @@ impl Side {
                 pc,
                 direct: None,
                 files: None,
+                has_libraries: true,
             },
             _directory: directory,
         }

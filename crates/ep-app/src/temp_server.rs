@@ -43,7 +43,8 @@ use ep_sync::{
     },
     join::{
         Answer, CHAT_FILES_VERSION, CHAT_VERSION, DIRECT_FILES_VERSION, DIRECT_MESSAGES_VERSION,
-        FILE_CHANGES_VERSION, FILES_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose, TunnelId,
+        FILE_CHANGES_VERSION, FILES_VERSION, LIBRARIES_VERSION, MATERIAL_AND_WIKI_VERSION, Purpose,
+        TunnelId,
     },
     lan::{BridgeOrder, BridgeReport, Wish, WishAnswer},
     lan_transfer::Shelf,
@@ -108,6 +109,8 @@ pub struct TempServerOverview {
     pub chats: BTreeSet<Id>,
     /// Gehen gerade auch Material und Wiki über den temporären Server?
     pub has_material_and_wiki: bool,
+    /// Gehen gerade auch GDTF-Ablage und Plugins mit neuen Dateien über ihn?
+    pub has_libraries: bool,
     /// Konten, an die Direktnachrichten gerade über den temporären Server gehen.
     pub direct_messages: BTreeSet<Id>,
     /// Projekte, aus denen diese Person jetzt Dateien vom temporären Server bekommt.
@@ -147,6 +150,7 @@ impl From<TempServerOverview> for ep_json::TempServer {
             file_limit: overview.file_limit,
             chats: overview.chats.iter().map(Id::to_string).collect(),
             has_material_and_wiki: overview.has_material_and_wiki,
+            has_libraries: overview.has_libraries,
             direct_messages: overview.direct_messages.iter().map(Id::to_string).collect(),
             files: overview.files.iter().map(Id::to_string).collect(),
             new_files: overview.new_files.iter().map(Id::to_string).collect(),
@@ -287,6 +291,7 @@ impl TempServer {
             },
             chats: helping.chats,
             has_material_and_wiki: helping.has_material_and_wiki,
+            has_libraries: helping.has_libraries,
             direct_files: if self.lan_files.takes_direct_files() {
                 helping.direct_messages.clone()
             } else {
@@ -437,6 +442,7 @@ impl AtPc<'_> {
             }
             helping.has_material_and_wiki =
                 version >= MATERIAL_AND_WIKI_VERSION && !pc.projects.is_empty();
+            helping.has_libraries = version >= LIBRARIES_VERSION && !pc.projects.is_empty();
             helping.direct_messages = direct_messages;
         });
     }
@@ -479,6 +485,7 @@ impl Drop for AtPc<'_> {
             helping.takes_files = false;
             helping.chats.clear();
             helping.has_material_and_wiki = false;
+            helping.has_libraries = false;
             helping.direct_messages.clear();
             helping.set_wishes(Vec::new());
             helping.pc = Nearness::Unknown;
@@ -768,6 +775,7 @@ impl Runner {
             pc,
             direct: Some(direct),
             files: Some(lan::LanFiles::Guest(self.lan_files.for_sync())),
+            has_libraries: true,
         };
         let role = if pass.check_temp_server(own, now).is_ok() {
             let end = pass.valid_until.as_unix_millis();
@@ -841,7 +849,7 @@ impl Runner {
         });
         let here = Source::Here(Arc::clone(&contents));
         at_pc
-            .set_shared(&lan, DIRECT_FILES_VERSION, here.clone())
+            .set_shared(&lan, LIBRARIES_VERSION, here.clone())
             .await;
         let (sender, mut guests) = mpsc::channel(8);
         let revision = Arc::new(watch::Sender::new(0));
@@ -1210,6 +1218,7 @@ impl Runner {
             takes_changes: lan.files.is_some(),
             takes_attachments: lan.files.is_some() && version >= CHAT_FILES_VERSION,
             takes_direct_files: lan.direct.is_some() && version >= DIRECT_FILES_VERSION,
+            takes_libraries: lan.has_libraries,
         });
         let source = Source::Pc(Arc::clone(&pc));
         at_pc.set_shared(&lan, version, source.clone()).await;
@@ -1442,6 +1451,7 @@ fn for_version(mut lan: Lan, version: u32) -> Lan {
     if version < FILE_CHANGES_VERSION {
         lan.files = None;
     }
+    lan.has_libraries &= version >= LIBRARIES_VERSION;
     lan
 }
 

@@ -134,6 +134,7 @@ impl Side {
                 given: None,
             }),
             files: None,
+            has_libraries: true,
         };
         Self {
             lan,

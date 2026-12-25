@@ -1,5 +1,8 @@
 //! Was der festgelegte PC an Dateien für die Zeit ohne Hauptserver bereithält.
 
+#[path = "lan_library.rs"]
+mod library;
+
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use axum::http::{HeaderMap, header::RANGE};

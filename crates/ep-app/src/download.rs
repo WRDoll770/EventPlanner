@@ -1,15 +1,23 @@
 //! Speichert Dateien vom Server im Ordner für Downloads.
 
-use std::{io, path::Path};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 use reqwest::Response;
 use tokio::{
     fs::{self, File, OpenOptions},
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
+};
+use zip::{CompressionMethod, ZipWriter, result::ZipError, write::SimpleFileOptions};
+
+use crate::{
+    AppError,
+    lan_files::{LanFile, LanFiles, Reading},
 };
 
-use crate::{AppError, lan_files::Reading};
-
+const PIECE: usize = 64 * 1024;
 /// So viele Dateien mit demselben Namen dürfen nebeneinander liegen.
 const MOST_COPIES: usize = 1000;
 /// Kaum ein Dateisystem erlaubt längere Namen. Platz für „ (999)“ bleibt.
@@ -61,6 +69,70 @@ pub async fn save_bytes(content: &[u8], folder: &Path, name: &str) -> Result<Str
     let mut target = Target::create(folder, name).await?;
     let result = target.write(content).await;
     target.finish(result).await
+}
+
+/// Eine Datei für ein Archiv.
+pub enum Packed<'a> {
+    /// Sie liegt schon auf diesem Rechner.
+    Here(PathBuf),
+    /// Sie kommt vom temporären Server.
+    Coming(&'a LanFiles, LanFile),
+}
+
+/// Wie [`save`], für mehrere Dateien in einem ZIP-Archiv, so wie es sonst der Hauptserver
+/// packt.
+pub async fn save_archive(
+    files: Vec<(String, Packed<'_>)>,
+    folder: &Path,
+    name: &str,
+) -> Result<String, AppError> {
+    let Target { file, folder, name } = Target::create(folder, name).await?;
+    let mut archive = ZipWriter::new(file.into_std().await);
+    let result = pack(&mut archive, files).await;
+    let closed = archive.finish().map_err(broken);
+    let (file, result) = match closed {
+        Ok(file) => (File::from_std(file), result),
+        Err(error) => {
+            let file = File::open(folder.join(&name)).await;
+            (file.map_err(AppError::Download)?, result.and(Err(error)))
+        }
+    };
+    Target { file, folder, name }.finish(result).await
+}
+
+async fn pack(
+    archive: &mut ZipWriter<std::fs::File>,
+    files: Vec<(String, Packed<'_>)>,
+) -> Result<(), AppError> {
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, content) in files {
+        archive.start_file(name, options).map_err(broken)?;
+        match content {
+            Packed::Here(path) => {
+                let mut file = File::open(path).await.map_err(AppError::Download)?;
+                let mut piece = vec![0; PIECE];
+                loop {
+                    let length = file.read(&mut piece).await.map_err(AppError::Download)?;
+                    if length == 0 {
+                        break;
+                    }
+                    let written = archive.write_all(&piece[..length]);
+                    written.map_err(AppError::Download)?;
+                }
+            }
+            Packed::Coming(files, file) => {
+                let mut reading = files.open_whole(&file).await?;
+                while let Some(piece) = reading.next().await? {
+                    archive.write_all(&piece).map_err(AppError::Download)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn broken(error: ZipError) -> AppError {
+    AppError::Download(error.into())
 }
 
 /// Eine neue Datei, die gerade geschrieben wird.
@@ -227,6 +299,35 @@ mod tests {
         let mut target = Target::create(folder.path(), "c.txt").await.unwrap();
         target.write(b"Anfang").await.unwrap();
         let failed = target.finish(Err(AppError::InvalidRequest)).await;
+        failed.unwrap_err();
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_archive_holds_all_files_and_leaves_nothing_after_a_failure() {
+        let folder = tempfile::tempdir().unwrap();
+        let sources = tempfile::tempdir().unwrap();
+        let large = [&b"Anfang"[..], &vec![7; 2 * PIECE]].concat();
+        let mut files = Vec::new();
+        for (name, bytes) in [("a.lua", &large[..]), ("b.xml", b"")] {
+            let path = sources.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            files.push((name.to_owned(), Packed::Here(path)));
+        }
+        let name = save_archive(files, folder.path(), "Farben 1.0.zip").await;
+        let archive = std::fs::File::open(folder.path().join(name.unwrap())).unwrap();
+        let mut archive = zip::ZipArchive::new(archive).unwrap();
+        assert_eq!(archive.len(), 2);
+        let mut found = Vec::new();
+        std::io::copy(&mut archive.by_name("a.lua").unwrap(), &mut found).unwrap();
+        assert!(found == large);
+        assert_eq!(archive.by_name("b.xml").unwrap().size(), 0);
+
+        let there = sources.path().join("a.lua");
+        let missing = sources.path().join("fehlt.lua");
+        let files = [("a.lua", there), ("fehlt.lua", missing)];
+        let files = files.map(|(name, path)| (name.to_owned(), Packed::Here(path)));
+        let failed = save_archive(files.into(), folder.path(), "Kaputt.zip").await;
         failed.unwrap_err();
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }

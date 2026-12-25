@@ -8,7 +8,7 @@ mod uploads;
 
 use ep_core::{
     Area, Field, FileContent, FileField, FileNode, GdtfFile, History, Id, NodeKind, ObjectRef,
-    Permission, ProjectFiles,
+    Permission, Plugin, ProjectFiles,
 };
 use ep_web_store::{StoreError, app, is_desktop_app};
 use leptos::{ev, html, prelude::*, task::spawn_local};
@@ -18,8 +18,8 @@ pub use entry_dialog::{EntryDialog, FolderDialog};
 pub use handed::{HandedList, HandedUploads};
 pub use offline::{KeepOfflineDialog, OLDER_VERSION, OfflineCopies, copy_in_use, is_older};
 use offline::{OfflineButton, OfflineSummary, OfflineText};
-pub use uploads::Uploads;
-use uploads::{Goal, Status, Upload, done_word};
+use uploads::{Goal, Status, Upload};
+pub use uploads::{Uploads, done_word};
 
 use crate::{
     api::files::{file_url, plugin_version_url},
@@ -388,6 +388,35 @@ pub fn is_at_pc(file: ObjectRef) -> Memo<bool> {
     Memo::new(move |_| {
         session.loads_from_pc(file.project)
             && (!is_waiting.get() || session.loads_new_from_pc(file.project))
+    })
+}
+
+/// Lässt sich eine Datei aus der GDTF-Ablage gerade laden, vom Server oder als neue vom
+/// temporären Server?
+pub fn can_load_gdtf(content: FileContent) -> Memo<bool> {
+    let (object, field) = (GdtfFile::object(content), GdtfFile::field());
+    let is_at_server = is_content_at_server(object, field.clone(), content.size);
+    let is_at_pc = is_new_in_library(object, field);
+    Memo::new(move |_| is_at_server.get() || is_at_pc.get())
+}
+
+/// Ebenso für Dateien oder Bilder von Plugins, die in diesem Feld stehen.
+pub fn can_load_plugin(plugin: Id, field: Field) -> Memo<bool> {
+    let object = Plugin::object(plugin);
+    let is_at_server = is_field_at_server(object, field.clone());
+    let is_at_pc = is_new_in_library(object, field);
+    Memo::new(move |_| is_at_server.get() || is_at_pc.get())
+}
+
+/// Kam dieses Feld einer GDTF-Datei oder eines Plugins seit dem Ausfall dazu? Älteres hat
+/// der temporäre Server nicht.
+fn is_new_in_library(object: ObjectRef, field: Field) -> Memo<bool> {
+    let session = use_session();
+    let is_waiting = is_field_waiting(object, field);
+    Memo::new(move |_| {
+        session.has_libraries_at_pc()
+            && session.connection.get() != Connection::Online
+            && is_waiting.get()
     })
 }
 

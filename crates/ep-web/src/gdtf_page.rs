@@ -5,8 +5,7 @@ use leptos::prelude::*;
 
 use crate::{
     files::{
-        Download, DownloadHint, DownloadSource, Picker, UploadList, is_content_at_server,
-        transfer_hint,
+        Download, DownloadHint, DownloadSource, Picker, UploadList, can_load_gdtf, transfer_hint,
     },
     format::{count, file_size},
     labels::{person_name, time_text},
@@ -41,6 +40,11 @@ fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str
         ),
     }
 }
+
+/// Was gilt, solange neue Dateien über den temporären Server gehen.
+const OVER_PC: &str = "Der Hauptserver ist gerade nicht erreichbar. Neue Dateien gehen trotzdem \
+                       über den temporären Server. Ältere lassen sich erst wieder herunterladen, \
+                       wenn der Hauptserver zurück ist.";
 
 /// Kommen alle Wörter in Hersteller, Name oder einem DMX-Modus vor?
 fn matches(fixture: &GdtfFixture, query: &str) -> bool {
@@ -103,14 +107,24 @@ pub fn GdtfPage() -> impl IntoView {
             <h1>"GDTF"</h1>
             <Show when=move || may_write.get()>
                 <Picker
-                    is_disabled=Signal::derive(move || !session.can_send(0))
+                    is_disabled=Signal::derive(move || {
+                        !session.can_send(0) && !session.sends_gdtf_to_pc(0)
+                    })
                     on_files=move |chosen| state.uploads.add_gdtf(state, session, chosen)
                 />
             </Show>
         </div>
         <RightsHint area=Area::Gdtf />
         <DownloadHint project=None read=Permission::ReadGdtf />
-        <p role="status" class="soft">{move || transfer_hint(session, obstacle)}</p>
+        <p role="status" class="soft">
+            {move || {
+                if session.sends_gdtf_to_pc(0) {
+                    Some(OVER_PC.to_owned())
+                } else {
+                    transfer_hint(session, obstacle)
+                }
+            }}
+        </p>
         <UploadList project=None files=no_files />
         <Show
             when=move || !is_empty.get()
@@ -216,7 +230,7 @@ fn VersionRow(
     let size = file_size(bytes);
     let (author, added) = (file.author, time_text(file.added.time()));
     let added = move || format!("{added}, {}", person_name(&state.account.read(), author));
-    let is_ready = is_content_at_server(object, GdtfFile::field(), bytes);
+    let is_ready = can_load_gdtf(file.content);
     let (may_delete, may_download) = (may(Permission::DeleteGdtf), may(Permission::DownloadFiles));
     let download_name = file.download_name().as_str().to_owned();
     let delete_label = format!("Löschen: {full_name}");

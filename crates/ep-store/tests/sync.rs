@@ -5,7 +5,8 @@ use std::{collections::BTreeSet, time::Duration};
 use ep_core::{
     Accepted, Action, Change, ChangeContent, Choice, Confirmation, Day, Decision, Entry, Field,
     FileContent, FileName, FileNode, HiddenBooking, Id, Known, NotAccepted, ObjectRef, Period,
-    Permission, Place, Refusal, Scope, Signature, Term, Timestamp, Value, WallTime,
+    Permission, Place, Plugin, PluginField, Refusal, Scope, Signature, Term, Timestamp, Value,
+    WallTime,
 };
 use ep_store::{Delivery, MainServer, Store, StoreError};
 use tempfile::TempDir;
@@ -274,6 +275,51 @@ async fn files_wait_until_the_main_server_has_their_content() {
     store.remove_new_content(content).await.unwrap();
     assert!(saved.has_changed().unwrap());
     assert_eq!(outgoing().await.len(), of_file.len() + 2);
+}
+
+/// Löschen lässt der Hauptserver nur eine Version, die er kennt.
+#[tokio::test]
+async fn deleting_a_foreign_version_waits_for_it() {
+    let directory = TempDir::new().unwrap();
+    let store = open(&directory, "device.db").await;
+    let plugin = Plugin::object(Id::from_u128(60));
+    let version = |id, author, value, seen: &[u128]| ChangeContent {
+        author,
+        object: plugin,
+        action: Action::Set {
+            field: Field::new("plugin.version.1.0"),
+            value,
+        },
+        seen: seen.iter().copied().map(Id::from_u128).collect(),
+        ..change(id, id as u64)
+    };
+    let added = version(1, ALEX, Value::Text("1.0".to_owned()), &[]);
+    let added = Change {
+        content: ChangeContent {
+            timestamp: Timestamp::from_parts(WallTime::from_unix_millis(1), 0, Id::from_u128(0xb)),
+            ..added
+        },
+        signature: None,
+    };
+    let saved = store.save_foreign(std::slice::from_ref(&added), |_| [0; 32]);
+    saved.await.unwrap();
+    let deleted = version(2, KIM, Value::Empty, &[1]);
+    write(&store, &deleted).await;
+    let renamed = ChangeContent {
+        action: Action::Set {
+            field: PluginField::Title.to_field(),
+            value: Value::Text("Farben".to_owned()),
+        },
+        ..version(3, KIM, Value::Empty, &[1])
+    };
+    write(&store, &renamed).await;
+    let outgoing = async || store.outgoing(KIM, DEVICE).await.unwrap();
+    assert_eq!(outgoing().await, [Entry::Change(renamed.clone())]);
+    assert_eq!(store.outbox().await.unwrap().len(), 3);
+
+    store.save(&[added], Delivery::Confirmed).await.unwrap();
+    let both = [deleted, renamed].map(Entry::Change);
+    assert_eq!(outgoing().await, both);
 }
 
 /// Sonst zeigte ein früherer PC Dateien, die seine Person nicht sehen darf.

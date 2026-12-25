@@ -141,6 +141,7 @@ mod tests {
             new_files: Vec::new(),
             chat_files: Vec::new(),
             direct_files: Vec::new(),
+            has_libraries: false,
             is_pc_full: false,
         }
     }

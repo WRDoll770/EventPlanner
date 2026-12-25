@@ -6,18 +6,32 @@ use leptos::{prelude::*, task::spawn_local};
 use crate::{
     dialog::DialogFrame,
     field_history::{FieldTools, has_history},
-    files::{Download, DownloadHint, DownloadSource, is_field_at_server},
+    files::{Download, DownloadHint, DownloadSource, can_load_plugin},
     format::{count, file_size},
     labels::{person_name, time_text},
     plugin_list::{Picture, PluginEntry},
     rights::{RightsHint, may},
     route::Route,
-    session::{Connection, use_session},
+    session::{Connection, Session, use_session},
     state::{Deletion, Dialog, app_state},
 };
 
+/// Was gilt, solange neue Dateien über den temporären Server gehen.
+const OVER_PC: &str = "Der Hauptserver ist gerade nicht erreichbar. Neue Versionen und Bilder \
+                       gehen trotzdem über den temporären Server. Ältere gibt es erst wieder, \
+                       wenn der Hauptserver zurück ist.";
+
+/// Warum sich gerade keine neue Version hinzufügen lässt.
+pub fn upload_obstacle(session: Session) -> Option<&'static str> {
+    if session.sends_plugins_to_pc() {
+        None
+    } else {
+        obstacle(session.connection.get(), session.is_provisional.get())
+    }
+}
+
 /// Warum Hochladen, Herunterladen und Bilder gerade nicht gehen.
-pub fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
+fn obstacle(connection: Connection, is_provisional: bool) -> Option<&'static str> {
     match connection {
         Connection::Online if is_provisional => {
             Some("Hochladen geht erst wieder, wenn Server 1 zurück ist. Alles andere geht weiter.")
@@ -211,7 +225,7 @@ fn Versions(plugin: Memo<Option<Plugin>>, versions: Memo<Vec<PluginVersion>>) ->
                 <Show when=move || may_write.get()>
                     <button
                         class="button primary"
-                        disabled=move || !session.can_upload()
+                        disabled=move || upload_obstacle(session).is_some()
                         on:click=add
                     >
                         "Version hochladen"
@@ -220,7 +234,13 @@ fn Versions(plugin: Memo<Option<Plugin>>, versions: Memo<Vec<PluginVersion>>) ->
             </div>
             <DownloadHint project=None read=Permission::ReadPlugins />
             <p role="status" class="soft">
-                {move || obstacle(session.connection.get(), session.is_provisional.get())}
+                {move || {
+                    if session.sends_plugins_to_pc() {
+                        Some(OVER_PC)
+                    } else {
+                        upload_obstacle(session)
+                    }
+                }}
             </p>
             <Show
                 when=move || !shown.read().is_empty()
@@ -292,7 +312,7 @@ fn VersionRow(
         let desk = plugin.read().as_ref().map(|plugin| plugin.desk.clone());
         format!("Für {}, Software: {software}", desk.unwrap_or_default())
     };
-    let is_ready = is_field_at_server(Plugin::object(id), version.field());
+    let is_ready = can_load_plugin(id, version.field());
     let is_online = Memo::new(move |_| session.connection.get() == Connection::Online);
     let (may_delete, may_download) = (
         may(Permission::DeletePlugins),

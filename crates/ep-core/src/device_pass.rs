@@ -17,11 +17,11 @@ use std::{
 };
 
 use crate::{
-    AccountName, Area, ChangeContent, History, Id, Permission, PermissionSet, Person,
-    ProjectAccesses, PublicKey, WallTime,
+    AccountName, Action, Area, ChangeContent, History, Id, ObjectRef, Permission, PermissionSet,
+    Person, ProjectAccesses, PublicKey, WallTime,
     chat::{CHAT, check_chat_change, project_of_chat_change},
     gdtf::GDTF,
-    plugin::PLUGINS,
+    plugin::{PLUGINS, is_plugin_deletion},
     stock::STOCK,
     wiki::WIKI,
 };
@@ -39,8 +39,8 @@ pub struct DevicePass {
     /// Die Rechte in jedem bereitgestellten Projekt. Fehlt eins, gilt `permissions`.
     pub in_projects: BTreeMap<Id, PermissionSet>,
     /// Darf die Person allgemein Dateien herunterladen? Danach richten sich Dateien in
-    /// Direktnachrichten, denn die gehören zu keinem Projekt. `permissions` sagt es nicht:
-    /// Dort zählen nur die Projekte.
+    /// Direktnachrichten, GDTF-Ablage und Plugins, denn die gehören zu keinem Projekt.
+    /// `permissions` sagt es nicht: Dort zählen nur die Projekte.
     pub downloads_everywhere: bool,
     pub issued_at: WallTime,
     /// Ab diesem Zeitpunkt gilt er nicht mehr.
@@ -68,8 +68,8 @@ impl TempServerPc {
 
     /// Wozu diese Änderung gehört, wenn sie in den Abgleich über den PC darf.
     ///
-    /// Material und Wiki gehören zu keinem Projekt und dürfen immer, außer der PC stellt
-    /// gar nichts bereit.
+    /// Material, Wiki, GDTF-Ablage und Plugins gehören zu keinem Projekt und dürfen immer,
+    /// außer der PC stellt gar nichts bereit.
     ///
     /// `messages` enthält alles, was zu Nachrichten bekannt ist, um die es geht. Zu
     /// welchem Chat eine gelöschte gehörte, steht nur dort. Ist sie unbekannt, bleibt die
@@ -84,6 +84,8 @@ impl TempServerPc {
             }
             Area::Material => (LanPlace::Material, !self.projects.is_empty()),
             Area::Wiki => (LanPlace::Wiki, !self.projects.is_empty()),
+            Area::Gdtf => (LanPlace::Gdtf, !self.projects.is_empty()),
+            Area::Plugins => (LanPlace::Plugins, !self.projects.is_empty()),
             _ => (LanPlace::Project(project), self.shares(project)),
         };
         is_shared.then_some(place)
@@ -102,6 +104,8 @@ pub enum LanPlace {
     /// Auch einzelne Geräte mit Seriennummer.
     Material,
     Wiki,
+    Gdtf,
+    Plugins,
 }
 
 impl LanPlace {
@@ -112,6 +116,27 @@ impl LanPlace {
             Self::Chat(_) => Area::ProjectChat,
             Self::Material => Area::Material,
             Self::Wiki => Area::Wiki,
+            Self::Gdtf => Area::Gdtf,
+            Self::Plugins => Area::Plugins,
+        }
+    }
+
+    /// GDTF-Ablage oder Plugins, wenn das Objekt dazu gehört.
+    pub fn library_of(object: ObjectRef) -> Option<Self> {
+        match Area::of(object) {
+            Area::Gdtf => Some(Self::Gdtf),
+            Area::Plugins => Some(Self::Plugins),
+            _ => None,
+        }
+    }
+
+    /// Welches Recht diese Änderung hier braucht. Wie am Hauptserver, siehe
+    /// [`crate::judge`].
+    fn needed_for(self, change: &ChangeContent) -> Permission {
+        match self {
+            Self::Gdtf if change.action == Action::Delete => Permission::DeleteGdtf,
+            Self::Plugins if is_plugin_deletion(change) => Permission::DeletePlugins,
+            place => place.area().write(),
         }
     }
 }
@@ -200,7 +225,7 @@ impl DevicePass {
             return Err(ChangeRejected::WrongAuthor);
         }
         let place = place.ok_or(ChangeRejected::NotShared)?;
-        if !self.may_at(place, place.area().write()) {
+        if !self.may_at(place, place.needed_for(change)) {
             return Err(ChangeRejected::MissingPermission);
         }
         // Nach einem Abbruch kommt dieselbe Änderung noch einmal.
@@ -226,7 +251,7 @@ impl DevicePass {
             LanPlace::Project(project) | LanPlace::Files(project) | LanPlace::Chat(project) => {
                 self.in_projects.get(&project)
             }
-            LanPlace::Material | LanPlace::Wiki => None,
+            LanPlace::Material | LanPlace::Wiki | LanPlace::Gdtf | LanPlace::Plugins => None,
         };
         let permissions = in_project.unwrap_or(&self.permissions);
         self.is_admin || permissions.contains(permission)
@@ -249,8 +274,10 @@ impl DevicePass {
     pub fn brings_contents(&self, place: LanPlace) -> bool {
         match place {
             LanPlace::Files(project) => self.writes_files(project),
-            // Schreiben genügt. Wer den Chat nicht lesen darf, hängt trotzdem Dateien an.
-            LanPlace::Chat(_) => self.may_at(place, place.area().write()),
+            // Schreiben genügt. Wer dort nicht lesen darf, bringt trotzdem Dateien.
+            LanPlace::Chat(_) | LanPlace::Gdtf | LanPlace::Plugins => {
+                self.may_at(place, place.area().write())
+            }
             LanPlace::Project(_) | LanPlace::Material | LanPlace::Wiki => false,
         }
     }
@@ -259,6 +286,12 @@ impl DevicePass {
     /// Datei speichern?
     pub fn downloads_files(&self, project: Id) -> bool {
         self.may_at(LanPlace::Files(project), Permission::DownloadFiles)
+    }
+
+    /// Darf die Person Dateien aus der GDTF-Ablage und von Plugins herunterladen, die sie
+    /// sieht? Beide gehören zu keinem Projekt, also zählt nur, was überall gilt.
+    pub fn downloads_from_libraries(&self) -> bool {
+        self.is_admin || self.downloads_everywhere
     }
 
     /// Nimmt der PC verschlossene Direktnachrichten von diesem Gerät an?
@@ -276,7 +309,7 @@ impl DevicePass {
     /// Der PC kann nicht hineinsehen, ob sich eine nur ansehen lässt. Ohne „Dateien
     /// herunterladen“ gibt er deshalb keine heraus.
     pub fn loads_direct_files(&self) -> bool {
-        self.reads_direct_messages() && (self.is_admin || self.downloads_everywhere)
+        self.reads_direct_messages() && self.downloads_from_libraries()
     }
 
     /// Darf die Person alle bereitgestellten Projekte lesen?
@@ -638,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn material_and_wiki_have_a_place_unless_nothing_is_provided() {
+    fn shared_areas_have_a_place_unless_nothing_is_provided() {
         let mut pc = pass(START).temp_server.unwrap();
         let place_of = |pc: &TempServerPc, project| {
             let change = in_area(project);
@@ -646,11 +679,11 @@ mod tests {
         };
         assert_eq!(place_of(&pc, STOCK), Some(LanPlace::Material));
         assert_eq!(place_of(&pc, WIKI), Some(LanPlace::Wiki));
-        for other in [GDTF, PLUGINS, Id::from_u128(11)] {
-            assert_eq!(place_of(&pc, other), None);
-        }
+        assert_eq!(place_of(&pc, GDTF), Some(LanPlace::Gdtf));
+        assert_eq!(place_of(&pc, PLUGINS), Some(LanPlace::Plugins));
+        assert_eq!(place_of(&pc, Id::from_u128(11)), None);
         pc.projects.clear();
-        for project in [STOCK, WIKI] {
+        for project in [STOCK, WIKI, GDTF, PLUGINS] {
             assert_eq!(place_of(&pc, project), None);
         }
     }
@@ -693,6 +726,69 @@ mod tests {
             };
             assert!(admin.reads(place));
             assert_eq!(check(&admin), Ok(()));
+        }
+    }
+
+    /// Lesen, schreiben, löschen und herunterladen sind auch am PC vier Rechte.
+    #[test]
+    fn libraries_need_their_own_right_for_everything() {
+        let field = |name| crate::Field::new(name);
+        let set = |field, value| crate::Action::Set { field, value };
+        let text = crate::Value::Text("1.0".to_owned());
+        let version = field("plugin.version.1.0");
+        let cases = [
+            (LanPlace::Gdtf, GDTF, set(field("gdtf.file"), text.clone())),
+            (LanPlace::Plugins, PLUGINS, set(version.clone(), text)),
+        ];
+        let deletions = [
+            (LanPlace::Gdtf, GDTF, Action::Delete),
+            (LanPlace::Plugins, PLUGINS, Action::Delete),
+            (
+                LanPlace::Plugins,
+                PLUGINS,
+                set(version, crate::Value::Empty),
+            ),
+        ];
+        let restored = [
+            (LanPlace::Gdtf, GDTF, Action::Restore),
+            (LanPlace::Plugins, PLUGINS, Action::Restore),
+        ];
+        let area = |place: LanPlace| place.area();
+        let delete = |place| match place {
+            LanPlace::Gdtf => Permission::DeleteGdtf,
+            _ => Permission::DeletePlugins,
+        };
+        let writing = cases.into_iter().chain(restored);
+        let writing = writing.map(|(place, id, action)| (place, id, action, area(place).write()));
+        let deleting = deletions.into_iter();
+        let deleting = deleting.map(|(place, id, action)| (place, id, action, delete(place)));
+        for (place, project, action, needed) in writing.chain(deleting) {
+            let change = ChangeContent {
+                action,
+                ..in_area(project)
+            };
+            for permission in Permission::ALL {
+                let mut pass = pass(START);
+                pass.permissions = [permission].into_iter().collect();
+                pass.in_projects = [(project, Permission::ALL.into_iter().collect())].into();
+                pass.downloads_everywhere = permission == Permission::DownloadFiles;
+                let checked = pass.check_change(&change, Some(place), &History::default());
+                assert_eq!(checked.is_ok(), permission == needed, "{permission:?}");
+                assert_eq!(pass.reads(place), permission == area(place).read());
+                assert_eq!(
+                    pass.brings_contents(place),
+                    permission == area(place).write()
+                );
+                assert_eq!(
+                    pass.downloads_from_libraries(),
+                    permission == Permission::DownloadFiles
+                );
+                pass.is_admin = true;
+                let checked = pass.check_change(&change, Some(place), &History::default());
+                assert_eq!(checked, Ok(()));
+                assert!(pass.reads(place) && pass.brings_contents(place));
+                assert!(pass.downloads_from_libraries());
+            }
         }
     }
 

@@ -27,7 +27,7 @@ const READ: u64 = 4 * 1024 * 1024;
 /// So viel bekommt die Desktop-App auf einmal, wenn der Hauptserver fehlt.
 const LOCAL_PART: u64 = 4 * 1024 * 1024;
 const ASK_AGAIN: Duration = Duration::from_secs(1);
-/// So lange wartet [`send_patiently`] höchstens bis zum nächsten Versuch.
+/// So lange wartet [`send_for_plugin`] höchstens bis zum nächsten Versuch.
 const LONGEST_PAUSE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +40,29 @@ pub enum TransferError {
 impl From<ApiError> for TransferError {
     fn from(error: ApiError) -> Self {
         Self::Api(error)
+    }
+}
+
+/// Warum eine Datei oder ein Bild eines Plugins nicht ankam.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginFileError {
+    /// Wie [`TransferError::Unreadable`].
+    Unreadable,
+    Other(String),
+}
+
+impl From<TransferError> for PluginFileError {
+    fn from(error: TransferError) -> Self {
+        match error {
+            TransferError::Unreadable => Self::Unreadable,
+            TransferError::Api(error) => Self::Other(error.text()),
+        }
+    }
+}
+
+impl From<StoreError> for PluginFileError {
+    fn from(error: StoreError) -> Self {
+        Self::Other(error.to_string())
     }
 }
 
@@ -77,24 +100,42 @@ pub async fn send(
     }
 }
 
-/// Wie [`send`], macht aber nach einer Unterbrechung von selbst weiter. Aufhören lässt
-/// es sich nur von außen.
-pub async fn send_patiently(
+/// Bringt eine Datei oder ein Bild eines Plugins zum Server. Fehlt der Hauptserver, geht es
+/// über die App zum temporären Server. Nach einer Unterbrechung macht es von selbst weiter
+/// und lässt sich nur von außen aufhalten.
+pub async fn send_for_plugin(
     session: Session,
     data: &Blob,
     content: FileContent,
     report: impl Fn(u64),
-) -> Result<(), TransferError> {
+) -> Result<(), PluginFileError> {
     let mut pause = ASK_AGAIN;
     loop {
-        if untrack(|| session.can_upload()) {
-            match send(data, content, &report).await {
-                Err(TransferError::Api(error)) if !matches!(error, ApiError::Refused(_)) => {}
-                result => return result,
-            }
+        if untrack(|| session.sends_plugins_to_pc()) {
+            return store_here(data, content, report).await;
+        }
+        if try_send(session, data, content, &report).await? {
+            return Ok(());
         }
         sleep(pause).await;
         pause = LONGEST_PAUSE.min(pause * 2);
+    }
+}
+
+/// `false`, wenn es sich später noch einmal lohnt.
+async fn try_send(
+    session: Session,
+    data: &Blob,
+    content: FileContent,
+    report: impl Fn(u64),
+) -> Result<bool, TransferError> {
+    if !untrack(|| session.can_upload()) {
+        return Ok(false);
+    }
+    match send(data, content, report).await {
+        Ok(()) => Ok(true),
+        Err(TransferError::Api(error)) if !matches!(error, ApiError::Refused(_)) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

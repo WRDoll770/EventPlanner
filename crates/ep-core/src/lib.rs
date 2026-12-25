@@ -24,6 +24,7 @@ mod id;
 mod join;
 mod lan_file_changes;
 mod lan_files;
+mod lan_library;
 mod login_throttle;
 mod main_servers;
 mod material;
@@ -78,9 +79,10 @@ pub use join::{
 };
 pub use lan_file_changes::{
     Author, LanFileChanges, LanViewer, contents_to_bring, created_elsewhere, deleted_messages,
-    objects_missing_content,
+    objects_missing_content, waiting_for_versions,
 };
 pub use lan_files::{LanAccess, VisibleFiles};
+pub use lan_library::LibraryContent;
 pub use login_throttle::{LoginThrottle, MustWait, Throttle};
 pub use main_servers::{
     CheckNumber, ConfirmationCheck, Connection, Contact, Handling, ListComparison, ListRejected,

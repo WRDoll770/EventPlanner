@@ -207,7 +207,7 @@ Entschieden am 22.12.2026:
 - Fragen bleiben ebenso stehen: Der Name ist schon vergeben, jemand anderes war mit einer neuen Fassung schneller, oder die Datei ist gelöscht.
 - Gibt es das Projekt auf dem Gerät nicht mehr, stehen wartende Dateien auf der Seite „Projekte“.
 - Alle Tabs teilen sich die wartenden Dateien, und nur einer lädt hoch. Ohne HTTPS kennt der Browser dafür keine Sperre. Dann laden vielleicht zwei Tabs denselben Inhalt, eingetragen wird er trotzdem nur einmal.
-- Reicht der Platz auf dem Gerät nicht, sagt die Seite das gleich und nimmt die Datei nicht an. Mit Verbindung geht sie ohne Kopie auf dem Gerät hoch, dafür muss die Seite offen bleiben. So ist es immer bei der GDTF-Ablage.
+- Reicht der Platz auf dem Gerät nicht, sagt die Seite das gleich und nimmt die Datei nicht an. Mit Verbindung geht sie ohne Kopie auf dem Gerät hoch, dafür muss die Seite offen bleiben. So ist es immer bei der GDTF-Ablage, außer die Desktop-App ist [am temporären Server](TEMPORAERER-SERVER.md#gdtf-ablage-und-plugins).
 - Ansehen und Herunterladen gehen nur mit Verbindung. Ausgenommen ist, was die Desktop-App [offline behält](#dateien-offline-behalten).
 
 ## Dateien offline behalten
@@ -279,13 +279,13 @@ Entschieden am 22.12.2026:
 
 ## GDTF-Ablage
 
-Auf der Seite „GDTF“ stehen alle Geräte mit ihren DMX-Modi und Fassungen. Suchen geht auch ohne Verbindung, Hoch- und Herunterladen nur mit.
+Auf der Seite „GDTF“ stehen alle Geräte mit ihren DMX-Modi und Fassungen. Suchen geht auch ohne Verbindung, Hoch- und Herunterladen nur mit. In der Desktop-App gehen neue Dateien auch [über den temporären Server](TEMPORAERER-SERVER.md#gdtf-ablage-und-plugins).
 
 - Jede Datei ist ein eigenes Objekt im Verlauf und ändert sich nie. Ihre Kennung ist der Anfang der Prüfsumme. Dieselbe Datei ergibt deshalb immer denselben Eintrag, auch wenn zwei Personen sie gleichzeitig hochladen.
 - Im Verlauf stehen Prüfsumme, Größe, Hersteller, Name, Kennung des Geräts, neueste Revision und DMX-Modi mit Kanalzahl. Alles davon kommt aus der Datei selbst, darum gibt es keine Konflikte. Der ursprüngliche Dateiname wird nicht gespeichert. Beim Herunterladen heißt die Datei `Hersteller@Gerät@Revision.gdtf`.
 - Eine neue Fassung ist eine weitere Datei. Sie gehört zum selben Gerät, wenn die `FixtureTypeID` gleich ist. Fehlt diese, zählen Hersteller und Name.
 - Vor dem Hochladen prüft die Oberfläche die Datei. Sie nennt dann den Grund, ohne etwas zu senden. Verbindlich prüft sie der Server noch einmal. Dafür entpackt er sie einmal ganz, nur im Arbeitsspeicher und nie auf die Festplatte, und vergleicht die Angaben im Eintrag mit denen in der Datei. Das macht er für eine Datei nach der anderen.
-- Auch der Inhalt gelöschter Dateien bleibt gespeichert, damit sie sich wiederherstellen lassen. Der zweite Hauptserver bekommt alle Dateien, der temporäre Server keine.
+- Auch der Inhalt gelöschter Dateien bleibt gespeichert, damit sie sich wiederherstellen lassen. Der zweite Hauptserver bekommt alle Dateien, der temporäre Server nur, was während eines Ausfalls dazukommt.
 - Abgelehnt werden beschädigte und verschlüsselte Archive, Verknüpfungen, doppelte Pfade und Pfade, die aus dem Archiv hinausführen. Startwerte der Grenzen: 100 MB je Datei, 16 MB für die `description.xml`, sonst wie bei [Archiven im Vergleich](#dateien).
 - Die Regeln stehen in `gdtf.rs` in `ep-core`, die Prüfung in `ep-gdtf`, die Seite in `gdtf_page.rs` in `ep-web`.
 
@@ -293,7 +293,7 @@ Auf der Seite „GDTF“ stehen alle Geräte mit ihren DMX-Modi und Fassungen. S
 
 Auf der Seite „Plugins“ stehen alle Plugins für Lichtpulte mit Bild, Titel und Pult. Jedes hat eine eigene Seite mit allen Versionen, die neueste oben. Der Event Planner verteilt nur Dateien und führt kein Plugin aus. Vor dem Herunterladen steht dort, dass niemand das Plugin geprüft hat.
 
-Suchen, Angaben ändern, Löschen und Wiederherstellen gehen auch ohne Verbindung. Hochladen, Herunterladen und Bilder brauchen den Server, das steht dann auf der Seite.
+Suchen, Angaben ändern, Löschen und Wiederherstellen gehen auch ohne Verbindung. Hochladen, Herunterladen und Bilder brauchen den Server, das steht dann auf der Seite. In der Desktop-App gehen neue Versionen und Bilder auch [über den temporären Server](TEMPORAERER-SERVER.md#gdtf-ablage-und-plugins).
 
 - Jedes Plugin ist ein Objekt im Verlauf. Titel, Beschreibung, Pult, Autor und Bilder lassen sich ändern.
 - Jede Version ist ein eigenes Feld, benannt nach ihrer Nummer. Darin stehen Pult-Software, Beschreibung der Änderungen und je Datei Name, Prüfsumme und Größe. Es zählt nur, was zuerst da war. So bleiben die Dateien einer Version immer gleich.
@@ -302,7 +302,7 @@ Suchen, Angaben ändern, Löschen und Wiederherstellen gehen auch ohne Verbindun
 - Bilder sind PNG, JPEG oder WebP, erkannt am Inhalt. SVG ist nicht erlaubt, weil es Skripte enthalten kann.
 - Der Server prüft jede Angabe mit denselben Regeln noch einmal und bei Bildern, ob das Format zum Inhalt passt. Eine Version nimmt er erst an, wenn das Plugin Titel und Pult hat. Gibt es die Nummer schon, lehnt er ab, egal welche Uhrzeit das Gerät nennt. Zurückholen lässt sich eine gelöschte Version nur unverändert.
 - Den Inhalt der Plugin-Dateien prüft niemand. Der Server gibt sie immer so heraus, dass der Browser sie speichert und nicht öffnet, einzeln oder alle zusammen als ZIP-Archiv.
-- Auch der Inhalt gelöschter Versionen und ersetzter Bilder bleibt gespeichert. Der zweite Hauptserver bekommt alles, der temporäre Server nichts.
+- Auch der Inhalt gelöschter Versionen und ersetzter Bilder bleibt gespeichert. Der zweite Hauptserver bekommt alles, der temporäre Server nur, was während eines Ausfalls dazukommt.
 - Startwerte der Grenzen: 50 Dateien und 100 MB je Version, 10 Bilder je Plugin mit je 5 MB.
 - Was an einer neuen Version nicht erlaubt ist, nennt die Oberfläche, bevor sie etwas sendet. Bricht die Verbindung beim Hochladen ab, geht es von selbst weiter, solange das Fenster offen ist. Eingetragen wird die Version erst, wenn alle Dateien beim Server sind.
 - Gelöschte Plugins stehen unter „Gelöschtes“, einzeln gelöschte Versionen auf der Seite ihres Plugins.
@@ -320,7 +320,7 @@ Nicht jedes Projekt nutzt beide Planer. Fehlende Leistung und fehlende Stromkrei
 
 ## Getroffene Entscheidungen
 
-- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, Dateien im Projekt, der Projekt-Chat mit seinen Dateien, Material, Wiki und Direktnachrichten mit ihren Dateien, verschlüsselt, damit der PC sie nicht lesen kann. Es fehlen noch die GDTF-Ablage, Plugins und Freigaben von Dateien. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
+- **E1 (21.12.2026, genauer gefasst am 24.12.2026):** Am temporären Server können die Apps alles, nur Entscheidungen zu Konflikten bleiben beim Hauptserver. Gebaut sind bisher die Projektdaten, Dateien im Projekt, der Projekt-Chat mit seinen Dateien, Material, Wiki, GDTF-Ablage, Plugins und Direktnachrichten mit ihren Dateien, verschlüsselt, damit der PC sie nicht lesen kann. Es fehlen noch Freigaben von Dateien. Der Browser arbeitet dort nur bei bestehender Verbindung und speichert nichts offline.
 - **E2 (21.12.2026):** Der festgelegte PC übernimmt nach 30 Sekunden ohne Hauptserver von selbst.
 - **E3 (21.12.2026):** Ein Gerät bleibt ohne Hauptserver 14 Tage angemeldet.
 - **E4 (21.12.2026):** Widersprechen sich zwei Admins, werden alle Berechtigten gefragt. Die erste Entscheidung, die den Hauptserver erreicht, gilt.

@@ -61,6 +61,7 @@ impl Pc {
             pc: pc.clone(),
             direct: None,
             files: None,
+            has_libraries: true,
         };
         let mut tasks = JoinSet::new();
         tasks.spawn(host.run(now, sender));
@@ -107,6 +108,7 @@ impl Pc {
             pc: self.pc.clone(),
             direct: None,
             files: None,
+            has_libraries: true,
         };
         let account = device.person;
         let status = watch::Sender::new(LanStatus::default());

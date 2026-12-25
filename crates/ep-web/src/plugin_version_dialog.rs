@@ -7,13 +7,13 @@ use leptos::{ev, prelude::*, task::spawn_local};
 
 use crate::{
     dialog::DialogFrame,
-    files::Picker,
+    files::{Picker, done_word},
     form::{Field, described, focus},
     format::{count, file_size},
-    plugin_page::obstacle,
+    plugin_page::upload_obstacle,
     session::{Session, use_session},
     state::{AppState, app_state, on},
-    transfer::{self, TransferError},
+    transfer::{self, PluginFileError},
 };
 
 /// Eine ausgewählte Datei.
@@ -125,9 +125,7 @@ pub fn PluginVersionDialog(plugin: Plugin) -> impl IntoView {
             }
             Ok(_) => {}
         }
-        let session_problem =
-            untrack(|| obstacle(session.connection.get(), session.is_provisional.get()));
-        if let Some(text) = session_problem {
+        if let Some(text) = untrack(|| upload_obstacle(session)) {
             problem.set(Some(text.to_owned()));
             return;
         }
@@ -146,7 +144,10 @@ pub fn PluginVersionDialog(plugin: Plugin) -> impl IntoView {
             let Ok(result) = work.await else { return };
             let result = match result {
                 Ok(contents) => match draft(Some(contents)).check() {
-                    Ok(details) => add(state, id, details).await,
+                    Ok(details) => {
+                        let is_kept = untrack(|| session.sends_plugins_to_pc());
+                        add(state, id, details, is_kept).await
+                    }
                     Err(found) => {
                         let first = found.first().map(PluginVersionError::to_string);
                         Err(first.unwrap_or_default())
@@ -286,10 +287,7 @@ pub fn PluginVersionDialog(plugin: Plugin) -> impl IntoView {
                                     ></progress>
                                     <p class="soft">
                                         {move || {
-                                            obstacle(
-                                                    session.connection.get(),
-                                                    session.is_provisional.get(),
-                                                )
+                                            upload_obstacle(session)
                                                 .map_or_else(
                                                     || {
                                                         let (done, all) = (file_size(done()), file_size(size()));
@@ -354,7 +352,7 @@ fn is_taken(state: AppState, plugin: Id, number: &PluginNumber) -> bool {
     })
 }
 
-/// Bringt alle Dateien zum Server und liefert ihre Inhalte. `report` erfährt, wie viele
+/// Bringt alle Dateien zum Server oder zur App und liefert ihre Inhalte. `report` erfährt, wie viele
 /// Bytes insgesamt da sind.
 async fn send(
     session: Session,
@@ -362,16 +360,17 @@ async fn send(
     report: impl Fn(u64),
 ) -> Result<Vec<FileContent>, String> {
     let text = |error| match error {
-        TransferError::Unreadable => {
+        PluginFileError::Unreadable => {
             "Eine Datei lässt sich nicht mehr lesen. Bitte wähl sie neu aus.".to_owned()
         }
-        TransferError::Api(error) => error.text(),
+        PluginFileError::Other(reason) => reason,
     };
     let mut contents = Vec::new();
     let mut before = 0;
     for data in files {
-        let content = transfer::content_of(&data).await.map_err(text)?;
-        let sent = transfer::send_patiently(session, &data, content, |bytes| {
+        let content = transfer::content_of(&data).await;
+        let content = content.map_err(|error| text(error.into()))?;
+        let sent = transfer::send_for_plugin(session, &data, content, |bytes| {
             report(before + bytes);
         });
         sent.await.map_err(text)?;
@@ -381,7 +380,13 @@ async fn send(
     Ok(contents)
 }
 
-async fn add(state: AppState, plugin: Id, details: PluginVersionDetails) -> Result<(), String> {
+/// `is_kept` heißt, dass die Dateien bei der App liegen und nicht beim Hauptserver.
+async fn add(
+    state: AppState,
+    plugin: Id,
+    details: PluginVersionDetails,
+    is_kept: bool,
+) -> Result<(), String> {
     // Während des Hochladens kann eine Version dazugekommen sein.
     if is_taken(state, plugin, details.number()) {
         return Err(AddVersionError::NumberTaken.to_string());
@@ -395,7 +400,7 @@ async fn add(state: AppState, plugin: Id, details: PluginVersionDetails) -> Resu
     match result {
         Ok(Ok(())) => {
             let number = details.number().as_str();
-            state.notify(format!("Version {number} ist hochgeladen."));
+            state.notify(format!("Version {number} ist {}.", done_word(is_kept)));
             Ok(())
         }
         Ok(Err(error)) => Err(error.to_string()),

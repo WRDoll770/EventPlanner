@@ -21,7 +21,7 @@ use std::{
 };
 
 use ep_core::{
-    Action, Attachment, ChatMessage, DevicePass, FileContent, FileNode, Id, LanAccess,
+    Action, Attachment, ChatMessage, DevicePass, FileContent, FileNode, GdtfFile, Id, LanAccess,
     LanFileChanges, LanPlace, LanViewer, NodeKind, ObjectRef, Permission, WallTime, is_file_change,
 };
 use ep_discovery::{PcStream, join_for_files};
@@ -101,6 +101,8 @@ pub struct PcDoor {
     pub takes_attachments: bool,
     /// Kennt er verschlüsselte Dateien aus Direktnachrichten?
     pub takes_direct_files: bool,
+    /// Kennt er GDTF-Ablage und Plugins?
+    pub takes_libraries: bool,
 }
 
 /// Ein neuer Inhalt auf dem Weg zum PC.
@@ -140,6 +142,13 @@ impl Source {
             Self::Pc(door) => door.takes_direct_files,
         }
     }
+
+    fn takes_libraries(&self) -> bool {
+        match self {
+            Self::Here(_) => true,
+            Self::Pc(door) => door.takes_libraries,
+        }
+    }
 }
 
 /// Eine Datei, die gerade vom temporären Server kommen kann.
@@ -156,9 +165,9 @@ enum Kind {
     },
     /// Sie kam seit dem Ausfall dazu.
     New {
-        /// Fehlt bei einer Nachricht im Chat.
+        /// Gibt es nur für Dateien eines Projekts.
         list: Option<Arc<NewFileList>>,
-        /// Die Datei oder Nachricht.
+        /// Die Datei, die Nachricht im Chat, die GDTF-Datei oder das Plugin.
         object: ObjectRef,
         content: FileContent,
         show_only: bool,
@@ -202,6 +211,14 @@ impl LanFile {
                 content,
                 ..
             } => lan_transfer::ask_new(stream, list, *object, *content, range).await,
+            Kind::New {
+                list: None,
+                object,
+                content,
+                ..
+            } if LanPlace::library_of(*object).is_some() => {
+                lan_transfer::ask_library(stream, *object, *content, range).await
+            }
             Kind::New {
                 list: None,
                 object,
@@ -399,6 +416,12 @@ impl LanFiles {
         source.as_ref().is_some_and(Source::takes_direct_files)
     }
 
+    /// Gehen gerade auch GDTF-Ablage und Plugins über den temporären Server?
+    pub fn takes_libraries(&self) -> bool {
+        let source = self.source.borrow();
+        source.as_ref().is_some_and(Source::takes_libraries)
+    }
+
     pub fn is_available(&self) -> bool {
         self.source.borrow().is_some()
     }
@@ -504,8 +527,10 @@ impl LanFiles {
                 let plain = self.new.own_contents(projects).await;
                 has_problem |= plain.is_err();
                 let plain = plain.unwrap_or_default().into_iter();
-                let plain = plain.filter(|(place, _)| {
-                    door.takes_attachments || !matches!(place, LanPlace::Chat(_))
+                let plain = plain.filter(|(place, _)| match place {
+                    LanPlace::Chat(_) => door.takes_attachments,
+                    LanPlace::Gdtf | LanPlace::Plugins => door.takes_libraries,
+                    _ => true,
                 });
                 own.extend(plain.map(|(place, content)| Parcel::Plain(place, content)));
             }
@@ -596,6 +621,9 @@ impl LanFiles {
     /// Die geltende Fassung, wenn sie gerade vom temporären Server kommen kann. `Err`
     /// sagt, warum nicht. `None`, wenn er mit dem Projekt nichts zu tun hat.
     pub async fn find(&self, file: ObjectRef) -> Option<Result<LanFile, AppError>> {
+        if GdtfFile::is_in_library(file) {
+            return self.find_gdtf(file).await.transpose();
+        }
         let list = self.is_available().then(|| self.list(file.project))??;
         let history = self.store.history_of(&[file].into()).await;
         let node = match history {
@@ -657,6 +685,39 @@ impl LanFiles {
                 show_only: !self.may_download(project),
             },
         }))
+    }
+
+    async fn find_gdtf(&self, file: ObjectRef) -> Result<Option<LanFile>, AppError> {
+        if !self.takes_libraries() {
+            return Ok(None);
+        }
+        let history = self.store.history_of(&[file].into()).await?;
+        let found = GdtfFile::find(&history, file.object).ok_or(AppError::NoAttachment)?;
+        Ok(self.find_in_library(file, found.details.title(), found.content))
+    }
+
+    /// Dieser Inhalt einer GDTF-Datei oder eines Plugins, wenn er vom temporären Server
+    /// kommen kann. Er hat nur, was seit dem Ausfall dazukam.
+    pub fn find_in_library(
+        &self,
+        object: ObjectRef,
+        name: String,
+        content: FileContent,
+    ) -> Option<LanFile> {
+        let may_download = || {
+            let pass = self.pass();
+            pass.as_ref()
+                .is_some_and(DevicePass::downloads_from_libraries)
+        };
+        self.takes_libraries().then(|| LanFile {
+            name,
+            kind: Kind::New {
+                list: None,
+                object,
+                content,
+                show_only: !may_download(),
+            },
+        })
     }
 
     /// `None`, wenn mit der Nachricht kein Schlüssel für diese Datei kam. Dann wartet sie auf
@@ -1014,6 +1075,7 @@ mod tests {
                 takes_changes: true,
                 takes_attachments: true,
                 takes_direct_files: true,
+                takes_libraries: true,
             }))));
             assert!(files.projects().is_empty());
         }

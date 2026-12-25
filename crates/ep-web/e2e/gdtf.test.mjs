@@ -2,20 +2,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assertFitsPhone, button, createAccount, grant, heading, nav, scenario, serveApp, setUp, signIn } from "./browser.mjs";
-import { zip } from "./mvr.mjs";
+import { gdtfFile as gdtf, zip } from "./mvr.mjs";
 
 const PHONE = { width: 390, height: 844 };
-const SPOT = "CC000000-0000-0000-0000-000000000001";
 const FAN = "CC000000-0000-0000-0000-000000000002";
-
-function gdtf({ name = "Spot 1", id = SPOT, revision = "Erste Fassung", modes = { Basic: "1,2", Extended: "1,2,3" } } = {}) {
-  const list = Object.entries(modes).map(([mode, offset]) => `<DMXMode Name="${mode}" Geometry="Body"><DMXChannels>
-    <DMXChannel DMXBreak="1" Geometry="Body" Offset="${offset}"/></DMXChannels></DMXMode>`);
-  const xml = `<?xml version="1.0"?><GDTF DataVersion="1.2"><FixtureType Name="${name}" Manufacturer="Beispiel" FixtureTypeID="${id}">
-    <Geometries><Geometry Name="Body"/></Geometries><DMXModes>${list.join("")}</DMXModes>
-    <Revisions><Revision Text="${revision}" Date="2026-01-01T00:00:00"/></Revisions></FixtureType></GDTF>`;
-  return zip({ "description.xml": xml });
-}
 
 const file = (name, buffer) => ({ name, mimeType: "application/octet-stream", buffer });
 const pick = (page, ...files) => page.locator('input[type=file][aria-label="Dateien hochladen"]').setInputFiles(files);

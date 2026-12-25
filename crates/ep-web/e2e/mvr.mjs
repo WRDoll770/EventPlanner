@@ -80,3 +80,13 @@ export function mvr(fixtures, { channels, node } = {}) {
   }
   return { name: "buehne.mvr", mimeType: "application/octet-stream", buffer: zip(files) };
 }
+
+/** Eine GDTF-Datei mit einem erfundenen Gerät. */
+export function gdtfFile({ name = "Spot 1", id = "CC000000-0000-0000-0000-000000000001", revision = "Erste Fassung", modes = { Basic: "1,2", Extended: "1,2,3" } } = {}) {
+  const list = Object.entries(modes).map(([mode, offset]) => `<DMXMode Name="${mode}" Geometry="Body"><DMXChannels>
+    <DMXChannel DMXBreak="1" Geometry="Body" Offset="${offset}"/></DMXChannels></DMXMode>`);
+  const xml = `<?xml version="1.0"?><GDTF DataVersion="1.2"><FixtureType Name="${name}" Manufacturer="Beispiel" FixtureTypeID="${id}">
+    <Geometries><Geometry Name="Body"/></Geometries><DMXModes>${list.join("")}</DMXModes>
+    <Revisions><Revision Text="${revision}" Date="2026-01-01T00:00:00"/></Revisions></FixtureType></GDTF>`;
+  return zip({ "description.xml": xml });
+}

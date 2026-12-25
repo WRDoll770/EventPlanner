@@ -39,7 +39,7 @@ impl PluginNumber {
         Self::new(number).filter(|read| read.field() == *field)
     }
 
-    fn field(&self) -> Field {
+    pub(crate) fn field(&self) -> Field {
         Field::new(format!("{VERSION}{}", self.0.to_ascii_lowercase()))
     }
 }

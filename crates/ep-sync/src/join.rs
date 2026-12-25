@@ -24,6 +24,8 @@ use crate::{SignedPass, Unreadable, hex::IdText, message::to_json};
 ///   kennen.
 /// - 10: Dateien und Sprachnachrichten im Chat der Projekte
 /// - 11: Dateien und Sprachnachrichten in Direktnachrichten, verschlüsselt
+/// - 12: GDTF-Ablage und Plugins mit ihren neuen Dateien. Ältere übergehen die Änderungen
+///   daran.
 pub const VERSIONS: &[u32] = &[
     1,
     2,
@@ -36,6 +38,7 @@ pub const VERSIONS: &[u32] = &[
     FILE_CHANGES_VERSION,
     CHAT_FILES_VERSION,
     DIRECT_FILES_VERSION,
+    LIBRARIES_VERSION,
 ];
 /// Ab dieser Version gibt der PC auch den Chat der Projekte weiter.
 pub const CHAT_VERSION: u32 = 5;
@@ -51,6 +54,9 @@ pub const FILE_CHANGES_VERSION: u32 = 9;
 pub const CHAT_FILES_VERSION: u32 = 10;
 /// Ab dieser Version nimmt der PC auch verschlüsselte Dateien zu Direktnachrichten an.
 pub const DIRECT_FILES_VERSION: u32 = 11;
+/// Ab dieser Version gibt der PC auch GDTF-Ablage und Plugins weiter und nimmt neue Dateien
+/// dafür an.
+pub const LIBRARIES_VERSION: u32 = 12;
 /// Ein älterer PC hielte eine Verbindung zum Teilen für einen Abgleich. Deshalb nennt
 /// das Gerät dafür nur diese Versionen.
 pub const SHARE_VERSIONS: &[u32] = &[
@@ -64,6 +70,7 @@ pub const SHARE_VERSIONS: &[u32] = &[
     FILE_CHANGES_VERSION,
     CHAT_FILES_VERSION,
     DIRECT_FILES_VERSION,
+    LIBRARIES_VERSION,
 ];
 
 /// So groß darf eine Nachricht höchstens sein. Der Ausweis nennt alle Projekte des
