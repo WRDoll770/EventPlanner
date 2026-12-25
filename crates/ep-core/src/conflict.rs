@@ -208,7 +208,7 @@ pub struct ResolvedObject<'a> {
     pub missing: BTreeSet<Id>,
     /// Alle Löschungen, die noch zählen.
     deletions: Vec<Id>,
-    /// Alle Wiederherstellungen, die keine neuere Änderung ersetzt.
+    /// Alle Wiederherstellungen, die keine neuere, noch geltende Änderung ersetzt.
     restores: Vec<Id>,
 }
 
@@ -611,7 +611,10 @@ impl<'a> Resolver<'a> {
     fn latest_restores(&self) -> Vec<Id> {
         let losers = self.losers(true);
         let of_object = || self.changes.iter().filter(|c| field_of(c).is_none());
+        // Eine abgewählte Änderung kennt der nächste Stand nicht mehr. Was nur
+        // sie ersetzt hat, muss er deshalb selbst nennen.
         let replaced: BTreeSet<Id> = of_object()
+            .filter(|change| !losers.contains(&change.id))
             .flat_map(|change| &self.replaced[*change])
             .copied()
             .collect();
