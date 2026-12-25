@@ -73,8 +73,11 @@ pub struct NewFiles {
 /// Was in keiner Änderung mehr vorkommt, ist überflüssig.
 #[derive(Default)]
 struct Cleaned {
-    needed: Option<BTreeSet<FileContent>>,
+    /// Was danach noch da sein darf oder noch da ist.
+    kept: Option<BTreeSet<FileContent>>,
     at: Option<Instant>,
+    /// Las gerade jemand etwas Überflüssiges? Dann liegt es noch da.
+    has_leftovers: bool,
 }
 
 impl NewFiles {
@@ -421,7 +424,12 @@ impl NewFiles {
                 (retry, not_before) = (Retry::default(), None);
             }
             // Klappt es nicht, kommt es beim nächsten Mal dran.
-            let _ = self.clean(&mut cleaned, is_pc(), &server.status).await;
+            let cleaning = self.clean(&mut cleaned, is_pc(), &server.status).await;
+            let clean_again = if cleaning.is_err() || cleaned.has_leftovers {
+                TRY_AGAIN
+            } else {
+                LOOK_AGAIN
+            };
             let Ok(next) = self.next_upload().await else {
                 sleep(TRY_AGAIN).await;
                 continue;
@@ -449,7 +457,7 @@ impl NewFiles {
                 },
                 changed = status.changed(), if !has_ended => has_ended = changed.is_err(),
                 () = wait_until(wake) => {}
-                () = sleep(LOOK_AGAIN) => {}
+                () = sleep(clean_again) => {}
             }
         }
     }
@@ -517,18 +525,26 @@ impl NewFiles {
         let kept = sealed.iter().filter(|(_, is_needed)| is_pc && *is_needed);
         needed.extend(kept.map(|(content, _)| *content));
         let is_recent = last.at.is_some_and(|at| at.elapsed() < LOOK_AGAIN);
-        if is_recent && last.needed.as_ref() == Some(&needed) {
+        if is_recent && last.kept.as_ref() == Some(&needed) {
             return Ok(());
         }
-        let before = last.needed.take().unwrap_or_default();
+        let before = last.kept.clone().unwrap_or_default();
         let named = outbox.iter();
         let named = named.flat_map(|change| contents_to_bring(&change.content));
         let sealed = sealed.into_iter().map(|(content, _)| content);
         let known: BTreeSet<_> = named.chain(before).chain(sealed).collect();
-        cleanup.finish(needed.clone(), known).await?;
+        cleanup.finish(needed.clone(), known.clone()).await?;
+        let mut leftovers = BTreeSet::new();
+        for content in known.difference(&needed) {
+            if self.find(*content).await?.is_some() {
+                leftovers.insert(*content);
+            }
+        }
         self.store.forget_unneeded_envelope_contents().await?;
         *last = Cleaned {
-            needed: Some(needed),
+            has_leftovers: !leftovers.is_empty(),
+            // Vielleicht nennt sie beim nächsten Mal keine Änderung mehr.
+            kept: Some(needed.into_iter().chain(leftovers).collect()),
             at: Some(Instant::now()),
         };
         Ok(())
@@ -779,6 +795,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::lan_stock::tests::offline;
 
     const DEVICE: Id = Id::from_u128(1);
     const KIM: Id = Id::from_u128(7);
@@ -794,6 +811,26 @@ mod tests {
     async fn open(data: &TempDir, disk_reserve: u64) -> NewFiles {
         let store = open_store(data.path(), &account_database(KIM)).await;
         NewFiles::new(data.path(), store.unwrap(), DEVICE, KIM, disk_reserve)
+    }
+
+    /// Was die Oberfläche einträgt, wenn Kim diese Datei hinzufügt.
+    fn new_file(bytes: &[u8]) -> (ObjectRef, Vec<Change>) {
+        let file = FileNode::object(Id::from_u128(3), Id::from_u128(4));
+        let name = FileName::new("Plan.txt").unwrap();
+        let actions = FileNode::create_file(&name, None, content(bytes));
+        let changes = (0..).zip(actions).map(|(number, action)| Change {
+            content: ep_core::ChangeContent {
+                timestamp: Timestamp::from_parts(WallTime::from_unix_millis(5), number, DEVICE),
+                id: Id::from_u128(100 + u128::from(number)),
+                author: KIM,
+                object: file,
+                action,
+                seen: BTreeSet::new(),
+                seen_decisions: BTreeSet::new(),
+            },
+            signature: None,
+        });
+        (file, changes.collect())
     }
 
     /// Was nur hier liegt und auf den Hauptserver wartet, geht beim Abmelden nicht verloren.
@@ -869,22 +906,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let file = FileNode::object(Id::from_u128(3), Id::from_u128(4));
-        let name = FileName::new("Plan.txt").unwrap();
-        let actions = FileNode::create_file(&name, None, content(b"Eingetragen"));
-        let changes = (0..).zip(actions).map(|(number, action)| Change {
-            content: ep_core::ChangeContent {
-                timestamp: Timestamp::from_parts(WallTime::from_unix_millis(5), number, DEVICE),
-                id: Id::from_u128(100 + u128::from(number)),
-                author: KIM,
-                object: file,
-                action,
-                seen: BTreeSet::new(),
-                seen_decisions: BTreeSet::new(),
-            },
-            signature: None,
-        });
-        let changes: Vec<_> = changes.collect();
+        let (file, changes) = new_file(b"Eingetragen");
         let saving = files.store.save(&changes, ep_store::Delivery::Pending);
         saving.await.unwrap();
         files.forget_unused().await.unwrap();
@@ -892,5 +914,33 @@ mod tests {
         assert_eq!(waiting, [content(b"Eingetragen")].into());
         let copy = files.own_copy(file).await.unwrap().unwrap();
         assert_eq!((copy.name.as_str(), copy.content.size), ("Plan.txt", 11));
+    }
+
+    /// Sonst bliebe eine Kopie liegen, die gerade jemand las, als der Hauptserver sie bekam.
+    #[tokio::test]
+    async fn contents_in_use_are_cleaned_up_later() {
+        let data = TempDir::new().unwrap();
+        let files = open(&data, 0).await;
+        let new = content(b"Neu");
+        files.add_own(new, 0, b"Neu".to_vec()).await.unwrap();
+        let (_, changes) = new_file(b"Neu");
+        let save = async |delivery| files.store.save(&changes, delivery).await.unwrap();
+        save(ep_store::Delivery::Pending).await;
+        let (_sender, status) = offline();
+        let mut cleaned = Cleaned::default();
+        files.clean(&mut cleaned, false, &status).await.unwrap();
+        assert!(!cleaned.has_leftovers);
+
+        let reading = files.find(new).await.unwrap().unwrap();
+        files.store.remove_new_content(new).await.unwrap();
+        save(ep_store::Delivery::Confirmed).await;
+        for _ in 0..2 {
+            files.clean(&mut cleaned, false, &status).await.unwrap();
+            assert!(cleaned.has_leftovers);
+        }
+        drop(reading);
+        files.clean(&mut cleaned, false, &status).await.unwrap();
+        assert!(!cleaned.has_leftovers);
+        assert!(files.find(new).await.unwrap().is_none());
     }
 }
